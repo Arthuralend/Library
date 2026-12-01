@@ -181,7 +181,10 @@ def _smoke(window, api: DesktopApi, out: str) -> None:
         return False
 
     try:
-        wait("window.pywebview && document.body.classList.contains('desktop')")
+        # Первый запуск на медленной машине CI может занимать больше стандартных 20 с.
+        if not window.events.shown.wait(120) or not window.events.loaded.wait(60):
+            raise RuntimeError("окно не появилось за 3 минуты")
+        wait("window.pywebview && document.body.classList.contains('desktop')", 60)
         wait("document.querySelector('#side-list .item')")
         window.evaluate_js("document.querySelector('#side-list .item').click()")
         wait("document.querySelector('#books tbody tr[data-id]')")
