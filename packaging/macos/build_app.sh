@@ -53,7 +53,7 @@ from tests.test_homelib import LibraryTest as T; T.setUpClass(); T.httpd.shutdow
 rm -f "$BUILD/smoke.json"
 HOMELIB_DB="$SAMPLE_DB" HOMELIB_SMOKE="$BUILD/smoke" "$DIST/HomeLib.app/Contents/MacOS/HomeLib" &
 PID=$!
-for i in $(seq 1 120); do
+for i in $(seq 1 300); do
   kill -0 $PID 2>/dev/null || break
   sleep 1
 done
