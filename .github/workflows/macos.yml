@@ -58,6 +58,16 @@ jobs:
             dist/*.dmg
             dist/*.zip
             dist/*.png
+      - name: Remove outdated files from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for name in $(gh release view macos-latest --json assets --jq '.assets[].name' 2>/dev/null); do
+            if [ ! -f "dist/$name" ]; then
+              echo "Удаляю устаревший файл: $name"
+              gh release delete-asset macos-latest "$name" -y
+            fi
+          done
       - name: Publish to release "macos-latest"
         uses: softprops/action-gh-release@v2
         with:
