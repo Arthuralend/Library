@@ -93,7 +93,11 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .coll button { color: var(--danger); }
 .import-form { display: flex; flex-direction: column; gap: 10px; }
 .import-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
-.import-form button { align-self: flex-start; }
+.import-form button[type=submit] { align-self: flex-start; }
+.import-form .row { display: flex; gap: 6px; }
+.import-form .row input { flex: 1; }
+.import-form .pick { background: var(--panel); border-color: var(--border); color: var(--text); white-space: nowrap; }
+.stopped { margin: 20vh auto; text-align: center; color: var(--muted); font-size: 16px; }
 .import-status { margin-top: 10px; color: var(--muted); }
 .import-status.error { color: var(--danger); }
 

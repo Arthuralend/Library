@@ -6,6 +6,8 @@ import json
 import mimetypes
 import os
 import re
+import subprocess
+import sys
 import threading
 import traceback
 import zipfile
@@ -46,6 +48,22 @@ def book_filename(book: dict) -> str:
         parts.append(book["series"] + (f" {book['serno']}" if book.get("serno") else ""))
     parts.append(book["title"])
     return safe_filename(" - ".join(parts))
+
+
+def pick_path(kind: str) -> str:
+    """Системный диалог выбора файла/папки (macOS). Пустая строка — отмена."""
+    if sys.platform != "darwin":
+        return ""
+    if kind == "folder":
+        script = 'POSIX path of (choose folder with prompt "Папка с zip-архивами книг")'
+    else:
+        script = 'POSIX path of (choose file with prompt "Выберите файл INPX")'
+    try:
+        out = subprocess.run(["osascript", "-e", "activate", "-e", script],
+                             capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 class BookNotFound(Exception):
@@ -195,6 +213,15 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool):
                     return self._start_import(self._body())
             if parts == ["import-status"]:
                 return self._json(state.snapshot())
+            if parts == ["ping"]:
+                return self._json({"app": "homelib", "can_pick": sys.platform == "darwin",
+                                   "local": self._is_local()})
+            if parts == ["pick"] and method == "POST":
+                return self._json({"path": pick_path(self._body().get("kind", "file"))})
+            if parts == ["shutdown"] and method == "POST":
+                self._json({"ok": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return None
             if len(parts) == 2 and parts[0] == "collections" and method == "DELETE":
                 lib.delete_collection(int(parts[1]))
                 return self._json({"ok": True})
@@ -334,12 +361,17 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool):
     return Handler
 
 
+def create_server(db_path: str, host: str = "127.0.0.1", port: int = 8080,
+                  allow_remote_admin: bool = False) -> ThreadingHTTPServer:
+    lib = Library(db_path)
+    httpd = ThreadingHTTPServer((host, port), make_handler(lib, ImportState(), allow_remote_admin))
+    httpd.daemon_threads = True
+    return httpd
+
+
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8080,
           allow_remote_admin: bool = False) -> None:
-    lib = Library(db_path)
-    state = ImportState()
-    httpd = ThreadingHTTPServer((host, port), make_handler(lib, state, allow_remote_admin))
-    httpd.daemon_threads = True
+    httpd = create_server(db_path, host, port, allow_remote_admin)
     shown = "localhost" if host in ("127.0.0.1", "0.0.0.0", "") else host
     print(f"HomeLib запущен: http://{shown}:{port}/   (OPDS: http://{shown}:{port}/opds)")
     print("Остановить: Ctrl+C")

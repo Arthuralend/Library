@@ -25,6 +25,33 @@
 - **OPDS-каталог** для читалок (FBReader, KOReader, PocketBook, Moon+ Reader и др.): авторы,
   серии, жанры, новинки и поиск.
 
+## macOS: готовое приложение
+
+Готовые сборки лежат в релизе
+[macos-latest](https://github.com/arthuralend/library/releases/tag/macos-latest):
+
+| Файл | Для кого |
+|---|---|
+| `HomeLib-…-macOS-arm64.dmg` | Mac на Apple Silicon (M1–M4). Python не нужен |
+| `HomeLib-…-macOS-x86_64.dmg` | Mac на Intel. Python не нужен |
+| `HomeLib-macOS-lite.zip` | лёгкая версия (≈100 КБ), нужен Python 3.9+ |
+
+1. Откройте `.dmg` и перетащите **HomeLib** в «Программы».
+2. Приложение не подписано сертификатом Apple, поэтому при первом запуске macOS его
+   заблокирует. Откройте «Системные настройки → Конфиденциальность и безопасность» и нажмите
+   **«Всё равно открыть»**. На macOS 14 и старше достаточно щёлкнуть правой кнопкой →
+   «Открыть». То же самое делает команда в Терминале:
+   `xattr -dr com.apple.quarantine /Applications/HomeLib.app`.
+3. HomeLib откроется в браузере. Нажмите «⚙ Коллекции» → «Выбрать…» и укажите файл `.inpx`.
+
+У приложения нет окна и значка в Dock: оно работает в фоне. Повторный запуск снова открывает
+библиотеку в браузере, кнопка **«⏻ Выход»** в интерфейсе останавливает его. База хранится в
+`~/Library/Application Support/HomeLib/`, журнал в `~/Library/Logs/HomeLib.log`.
+
+Собрать самостоятельно на Mac: `./packaging/macos/build_app.sh` (результат появится в `dist/`).
+Сборка для обеих архитектур выполняется автоматически в GitHub Actions
+(`.github/workflows/macos.yml`).
+
 ## Быстрый старт
 
 ```bash

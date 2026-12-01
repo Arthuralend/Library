@@ -21,6 +21,7 @@
   <form id="quick-search" class="quick">
     <input type="search" id="quick-q" placeholder="Быстрый поиск: автор, название, серия…">
   </form>
+  <button id="btn-quit" class="ghost" title="Остановить HomeLib" hidden>⏻ Выход</button>
 </header>
 
 <main class="layout">
@@ -79,9 +80,11 @@
   <h3>Добавить коллекцию из INPX</h3>
   <form id="import-form" class="import-form">
     <label>Путь к файлу .inpx на этом компьютере
-      <input name="inpx" required placeholder="D:\Books\flibusta_fb2_local.inpx"></label>
+      <span class="row"><input name="inpx" required placeholder="/Users/me/Books/flibusta_fb2_local.inpx">
+      <button type="button" class="pick" data-pick="file" data-target="inpx" hidden>Выбрать…</button></span></label>
     <label>Папка с zip-архивами книг (если не рядом с INPX)
-      <input name="lib_dir" placeholder="необязательно"></label>
+      <span class="row"><input name="lib_dir" placeholder="необязательно">
+      <button type="button" class="pick" data-pick="folder" data-target="lib_dir" hidden>Выбрать…</button></span></label>
     <button type="submit">Импортировать</button>
   </form>
   <div id="import-status" class="import-status"></div>

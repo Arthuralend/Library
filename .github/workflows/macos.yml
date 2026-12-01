@@ -1,0 +1,65 @@
+name: macOS app
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "homelib/**"
+      - "packaging/macos/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14        # Apple Silicon (M1–M4)
+            arch: arm64
+          - runner: macos-15-intel  # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: python -m unittest discover tests
+      - name: Build HomeLib.app + DMG
+        run: |
+          chmod +x packaging/macos/build_app.sh
+          PYTHON=python packaging/macos/build_app.sh
+      - name: Build lite app
+        if: matrix.arch == 'arm64'
+        run: python packaging/macos/build_lite_app.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HomeLib-macOS-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+      - name: Publish to release "macos-latest"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: macos-latest
+          name: HomeLib для macOS (последняя сборка)
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: |
+            Автоматическая сборка из ветки `${{ github.ref_name }}` (${{ github.sha }}).
+
+            * **HomeLib-…-macOS-arm64.dmg** — для Mac на Apple Silicon (M1/M2/M3/M4).
+            * **HomeLib-…-macOS-x86_64.dmg** — для Mac на Intel.
+            * **HomeLib-macOS-lite.zip** — лёгкая версия, нужен установленный Python 3.
+
+            Приложение не подписано сертификатом Apple: при первом запуске щёлкните по нему
+            правой кнопкой → «Открыть» (или Системные настройки → Конфиденциальность и
+            безопасность → «Всё равно открыть»).
+          files: |
+            dist/*.dmg
+            dist/*.zip

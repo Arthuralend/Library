@@ -350,6 +350,28 @@ async function pollImport() {
   else if (!s.error) { toast(s.message); $("#import-form").reset(); loadCollections(); }
 }
 
+async function initAppFeatures() {
+  const info = await api("/api/ping").catch(() => ({}));
+  if (!info.local) return;
+  $("#btn-quit").hidden = false;
+  if (info.can_pick) $$(".pick").forEach((b) => (b.hidden = false));
+  $("#btn-quit").addEventListener("click", async () => {
+    if (!confirm("Остановить HomeLib? Окно браузера можно будет закрыть.")) return;
+    await api("/api/shutdown", { method: "POST" }).catch(() => {});
+    document.body.innerHTML = `<div class="stopped">HomeLib остановлен. Эту вкладку можно закрыть.<br>
+      Чтобы снова открыть библиотеку, запустите приложение HomeLib.</div>`;
+  });
+  $("#import-form").addEventListener("click", async (e) => {
+    const b = e.target.closest(".pick"); if (!b) return;
+    b.disabled = true;
+    try {
+      const res = await api("/api/pick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: b.dataset.pick }) });
+      if (res.path) $(`#import-form [name=${b.dataset.target}]`).value = res.path;
+    } finally { b.disabled = false; }
+  });
+}
+
 bind();
+initAppFeatures();
 loadCollections().catch((e) => toast("Ошибка: " + e.message));
 api("/api/import-status").then((s) => { if (s.running) { $("#dlg-collections").showModal(); pollImport(); } });
