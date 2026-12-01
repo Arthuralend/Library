@@ -29,11 +29,23 @@ jobs:
         with:
           python-version: "3.12"
       - name: Tests
-        run: python -m unittest discover tests
+        run: |
+          set -o pipefail
+          python -m unittest discover tests 2>&1 | tee build.log
       - name: Build HomeLib.app + DMG
         run: |
+          set -o pipefail
           chmod +x packaging/macos/build_app.sh
-          PYTHON=python packaging/macos/build_app.sh
+          PYTHON=python packaging/macos/build_app.sh 2>&1 | tee build.log
+      - name: Report error
+        if: failure()
+        run: |
+          msg=$(tail -n 40 build.log | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+          echo "::error title=build.log::$msg"
+          if [ -f ~/Library/Logs/HomeLib.log ]; then
+            msg=$(tail -n 30 ~/Library/Logs/HomeLib.log | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=HomeLib.log::$msg"
+          fi
       - name: Build lite app
         if: matrix.arch == 'arm64'
         run: python packaging/macos/build_lite_app.py dist

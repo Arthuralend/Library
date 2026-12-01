@@ -25,7 +25,9 @@ cd "$ROOT"
   --name HomeLib \
   --icon "$BUILD/HomeLib.icns" \
   --osx-bundle-identifier io.github.homelib \
-  --add-data "homelib/static:homelib/static" \
+  --paths "$ROOT" \
+  --hidden-import homelib.server \
+  --add-data "$ROOT/homelib/static:homelib/static" \
   --distpath "$DIST" --workpath "$BUILD/work" --specpath "$BUILD" \
   "$HERE/run_homelib.py"
 
