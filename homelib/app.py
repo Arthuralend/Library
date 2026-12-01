@@ -87,6 +87,9 @@ class DesktopApi:
         import webview
         if kind == "folder":
             res = self._window().create_file_dialog(webview.FileDialog.FOLDER)
+        elif kind == "torrent":
+            res = self._window().create_file_dialog(
+                webview.FileDialog.OPEN, file_types=("Торрент (*.torrent)", "Все файлы (*.*)"))
         else:
             res = self._window().create_file_dialog(
                 webview.FileDialog.OPEN, file_types=("Индекс библиотеки (*.inpx)", "Все файлы (*.*)"))
@@ -225,7 +228,8 @@ def run_desktop() -> int:
 
     api = DesktopApi(httpd, base)
     window = webview.create_window("HomeLib", base, js_api=api, width=1400, height=900,
-                                   min_size=(900, 560), text_select=True)
+                                   min_size=(900, 560), text_select=True,
+                                   background_color="#F5F4ED")
     storage = os.path.join(data_dir(), "webview")
     os.makedirs(storage, exist_ok=True)
     smoke = os.environ.get("HOMELIB_SMOKE")

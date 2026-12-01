@@ -76,6 +76,13 @@ CREATE TABLE IF NOT EXISTS book_genres (
     PRIMARY KEY (code, book_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_bg_book ON book_genres(book_id);
+CREATE TABLE IF NOT EXISTS torrents (
+    info_hash TEXT PRIMARY KEY,
+    name      TEXT,
+    torrent   BLOB,          -- .torrent (NULL, пока по magnet не получены метаданные)
+    magnet    TEXT,
+    added_at  REAL
+);
 CREATE TABLE IF NOT EXISTS favorites (
     book_id  INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
     added_at REAL
@@ -117,6 +124,9 @@ class Library:
         self._write_lock = threading.Lock()
         conn = self.conn
         conn.executescript(SCHEMA)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(collections)")}
+        if "torrent_hash" not in cols:
+            conn.execute("ALTER TABLE collections ADD COLUMN torrent_hash TEXT")
         try:
             conn.executescript(FTS_SCHEMA)
             self.has_fts = True
@@ -150,25 +160,34 @@ class Library:
         inpx_path: str,
         lib_dir: str | None = None,
         progress: Callable[[int], None] | None = None,
+        torrent_hash: str | None = None,
+        replace: list[int] | None = None,
     ) -> int:
-        """Импортирует INPX. Повторный импорт того же файла заменяет коллекцию.
+        """Импортирует INPX. Повторный импорт того же файла заменяет коллекцию
+        (как и коллекции из replace). Избранное переносится в новую версию.
 
-        Возвращает id коллекции.
+        Для коллекции из торрента lib_dir = "torrent:<info_hash>". Возвращает id коллекции.
         """
         inpx_path = os.path.abspath(inpx_path)
-        lib_dir = os.path.abspath(lib_dir or os.path.dirname(inpx_path))
+        if not (lib_dir or "").startswith("torrent:"):
+            lib_dir = os.path.abspath(lib_dir or os.path.dirname(inpx_path))
         with self._write_lock, InpxFile(inpx_path) as inpx:
             conn = self.conn
-            old = conn.execute(
-                "SELECT id FROM collections WHERE inpx_path = ?", (inpx_path,)
-            ).fetchone()
-            if old:
-                self._delete_collection(old["id"])
+            old_ids = {r["id"] for r in conn.execute(
+                "SELECT id FROM collections WHERE inpx_path = ?", (inpx_path,))}
+            old_ids |= set(replace or [])
+            kept_favorites: list[tuple] = []
+            for old_id in old_ids:
+                kept_favorites += [tuple(r) for r in conn.execute(
+                    "SELECT b.folder, b.file, f.added_at FROM favorites f JOIN books b ON b.id = f.book_id"
+                    " WHERE b.collection_id = ?", (old_id,))]
+                self._delete_collection(old_id)
             info = inpx.info
             cur = conn.execute(
-                "INSERT INTO collections(name, inpx_path, lib_dir, description, version, imported_at)"
-                " VALUES (?,?,?,?,?,?)",
-                (info.name, inpx_path, lib_dir, info.description, info.version, time.time()),
+                "INSERT INTO collections(name, inpx_path, lib_dir, description, version, imported_at,"
+                " torrent_hash) VALUES (?,?,?,?,?,?,?)",
+                (info.name, inpx_path, lib_dir, info.description, info.version, time.time(),
+                 torrent_hash),
             )
             coll_id = cur.lastrowid
             author_ids: dict[str, int] = {}
@@ -239,6 +258,11 @@ class Library:
                 " WHERE b.series_id = series.id AND b.deleted = 0) WHERE collection_id = ?", (coll_id,))
             conn.execute(
                 "UPDATE collections SET book_count = ? WHERE id = ?", (count, coll_id))
+            for folder, file, added_at in kept_favorites:
+                conn.execute(
+                    "INSERT OR IGNORE INTO favorites SELECT id, ? FROM books"
+                    " WHERE collection_id = ? AND folder = ? AND file = ?",
+                    (added_at, coll_id, folder, file))
             conn.commit()
             if progress:
                 progress(count)
@@ -408,6 +432,9 @@ class Library:
             else:
                 self.conn.execute("DELETE FROM favorites WHERE book_id = ?", (book_id,))
             self.conn.commit()
+
+    def torrent_collections(self, info_hash: str) -> list[dict]:
+        return self._all("SELECT * FROM collections WHERE torrent_hash = ?", (info_hash,))
 
     def book_path(self, book: dict) -> tuple[str, str]:
         """(путь к zip-архиву, имя файла внутри архива)."""

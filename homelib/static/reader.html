@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE}}</title>
 <style>
-  :root { --bg: #fbf8f1; --text: #222; --muted: #777; --accent: #2f6fdd; --size: 19px; --width: 42em; }
+  :root { --bg: #faf9f5; --text: #141413; --muted: #6b6a63; --accent: #c96442; --size: 19px; --width: 42em; }
   :root[data-theme="dark"] { --bg: #1b1c1f; --text: #d9d9dc; --muted: #8b8c92; --accent: #7ea6ff; }
   :root[data-theme="sepia"] { --bg: #f1e7d0; --text: #4a3b28; --muted: #8a7558; --accent: #8a5a1c; }
   html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -61,7 +61,7 @@
   const set = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
   let size = Number(get("homelib-size")) || 19;
   const themes = ["light", "sepia", "dark"];
-  let theme = get("homelib-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  let theme = get("homelib-theme") || "light";
   const apply = () => { root.style.setProperty("--size", size + "px"); root.dataset.theme = theme; };
   apply();
   document.getElementById("smaller").onclick = () => { size = Math.max(12, size - 1); set("homelib-size", size); apply(); };

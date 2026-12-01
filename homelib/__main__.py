@@ -4,6 +4,7 @@
     python -m homelib import flibusta.inpx        # импортировать коллекцию
     python -m homelib list                        # список коллекций
     python -m homelib search "толстой война"      # поиск из консоли
+    python -m homelib torrent add library.torrent # библиотека из торрента (книги по требованию)
 """
 from __future__ import annotations
 
@@ -46,6 +47,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("remove", help="удалить коллекцию из базы")
     p.add_argument("id", type=int)
 
+    p = sub.add_parser("torrent", help="библиотеки из торрентов (книги по требованию)")
+    tsub = p.add_subparsers(dest="tcmd", required=True)
+    tp = tsub.add_parser("add", help="добавить .torrent или magnet-ссылку и импортировать INPX")
+    tp.add_argument("source")
+    tsub.add_parser("list", help="список торрентов")
+    tp = tsub.add_parser("remove", help="удалить торрент и его коллекцию")
+    tp.add_argument("info_hash")
+
     p = sub.add_parser("search", help="поиск книг")
     p.add_argument("query")
     p.add_argument("--collection", type=int)
@@ -76,6 +85,31 @@ def main(argv: list[str] | None = None) -> int:
         coll = lib.collection(coll_id)
         print(f"\nГотово за {time.time() - start:.1f} с: «{coll['name']}» (id={coll_id}),"
               f" книг: {coll['book_count']}, папка книг: {coll['lib_dir']}")
+    elif cmd == "torrent":
+        from .torrents import TorrentManager
+        tm = TorrentManager(lib, os.path.join(os.path.dirname(os.path.abspath(args.db)), "torrents"))
+        if args.tcmd == "add":
+            h = tm.add(args.source)
+            last = ""
+            while True:
+                st = tm.state.get(h, {})
+                s = tm.sessions.get(h)
+                extra = f" (пиров: {s.stats()['peers']}, известно: {s.stats()['known']})" if s else ""
+                line = (st.get("error") or st.get("message") or "") + extra
+                if line != last:
+                    print("\r" + line.ljust(90), end="", flush=True)
+                    last = line
+                if not st.get("busy"):
+                    break
+                time.sleep(0.5)
+            print()
+            return 1 if st.get("state") == "error" else 0
+        if args.tcmd == "list":
+            for t in tm.status():
+                print(f"{t['info_hash']}  {t['name']}  — {', '.join(t['collections']) or 'нет коллекции'}")
+        elif args.tcmd == "remove":
+            tm.remove(args.info_hash)
+            print("Удалено.")
     elif cmd == "list":
         cols = lib.collections()
         if not cols:

@@ -29,6 +29,7 @@ cd "$ROOT"
   --osx-bundle-identifier io.github.homelib \
   --paths "$ROOT" \
   --hidden-import homelib.server \
+  --hidden-import homelib.torrents \
   --hidden-import webview.platforms.cocoa \
   --add-data "$ROOT/homelib/static:homelib/static" \
   ${TARGET_ARCH:+--target-arch "$TARGET_ARCH"} \

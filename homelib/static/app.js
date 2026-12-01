@@ -59,9 +59,9 @@ async function loadCollections(selectId) {
 
 function renderCollectionList(list) {
   $("#coll-list").innerHTML = list.length
-    ? list.map((c) => `<div class="coll"><div><b>${esc(c.name)}</b> — ${c.book_count} книг
-        ${c.version ? `, версия ${esc(c.version)}` : ""}
-        <small>INPX: ${esc(c.inpx_path)}</small><small>Книги: ${esc(c.lib_dir)}</small></div>
+    ? list.map((c) => `<div class="coll"><div><b>${esc(c.name)}</b> — ${c.book_count} книг${c.version ? `, версия ${esc(c.version)}` : ""}
+        ${c.torrent_hash ? `<small>📡 Из торрента — книги загружаются по требованию</small>`
+          : `<small>INPX: ${esc(c.inpx_path)}</small><small>Книги: ${esc(c.lib_dir)}</small>`}</div>
         <button data-del="${c.id}">Удалить</button></div>`).join("")
     : `<p class="hint">Нет импортированных коллекций.</p>`;
 }
@@ -194,13 +194,23 @@ async function loadBooks(params, title, append = false) {
   if (!append) $("#list-title").textContent = `${title} — ${res.total}`;
 }
 
-async function showBook(id) {
+function torrentNote(b) {
+  if (!b.available) return `<div class="warn">В раздаче нет архива ${esc(b.archive)}</div>`;
+  if (b.torrent_error) return `<div class="warn">Не удалось загрузить из торрента: ${esc(b.torrent_error)}</div>
+    <button data-fetch="${b.id}">↻ Попробовать ещё раз</button>`;
+  if (b.cached) return `<div class="torrent-note ok">📡 Из торрента · уже скачана, откроется сразу</div>`;
+  return `<div class="torrent-note">📡 Из торрента · ещё не скачана. Книга загрузится при открытии
+    (только нужная часть архива).</div>
+    <button data-fetch="${b.id}">Загрузить описание и обложку</button>`;
+}
+
+async function showBook(id, fetch = false) {
   state.selectedBook = id;
   $$("#books tbody tr").forEach((tr) => tr.classList.toggle("selected", Number(tr.dataset.id) === id));
   const box = $("#details");
-  box.innerHTML = `<div class="placeholder">Загрузка…</div>`;
+  box.innerHTML = `<div class="placeholder">${fetch ? "Загрузка из торрента…" : "Загрузка…"}</div>`;
   let b;
-  try { b = await api(`/api/books/${id}`); }
+  try { b = await api(`/api/books/${id}${fetch ? "?fetch=1" : ""}`); }
   catch (e) { box.innerHTML = `<div class="warn">${esc(e.message)}</div>`; return; }
   if (state.selectedBook !== id) return;
   const authors = b.author_list.map((a) => `<a data-author="${a.id}" data-name="${esc(a.name)}">${esc(a.name)}</a>`).join(", ");
@@ -216,7 +226,7 @@ async function showBook(id) {
     ${b.translators && b.translators.length ? `<div class="meta">Перевод: ${esc(b.translators.join(", "))}</div>` : ""}
     ${pub ? `<div class="meta">Издание: ${esc(pub)}${b.isbn ? ", ISBN " + esc(b.isbn) : ""}</div>` : ""}
     ${b.deleted ? `<div class="warn">Книга помечена как удалённая из библиотеки</div>` : ""}
-    ${b.available ? "" : `<div class="warn">Архив не найден: ${esc(b.archive)}</div>`}
+    ${b.torrent ? torrentNote(b) : (b.available ? "" : `<div class="warn">Архив не найден: ${esc(b.archive)}</div>`)}
     <div class="actions">
       ${b.ext === "fb2" && b.available ? `<a href="/api/books/${id}/read" target="_blank"><button class="primary">📖 Читать</button></a>` : ""}
       ${b.available ? `<a href="/api/books/${id}/download"><button>⬇ ${esc(b.ext.toUpperCase())}</button></a>
@@ -302,7 +312,8 @@ function bind() {
     const tr = e.target.closest("tr[data-id]"); if (tr) openReader(Number(tr.dataset.id));
   });
   $("#details").addEventListener("click", (e) => {
-    const a = e.target.closest("[data-author],[data-series],[data-genre],[data-fav]"); if (!a) return;
+    const a = e.target.closest("[data-author],[data-series],[data-genre],[data-fav],[data-fetch]"); if (!a) return;
+    if (a.dataset.fetch) return showBook(Number(a.dataset.fetch), true);
     if (a.dataset.fav) return toggleFavorite(Number(a.dataset.fav));
     if (a.dataset.author) return openAuthor(a.dataset.author, a.dataset.name);
     if (a.dataset.series) return openSeries(a.dataset.series, a.dataset.name);
@@ -321,7 +332,24 @@ function bind() {
   });
 
   // диалог коллекций
-  $("#btn-collections").addEventListener("click", () => $("#dlg-collections").showModal());
+  $("#btn-collections").addEventListener("click", () => { $("#dlg-collections").showModal(); pollTorrents(); });
+  $("#torrent-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const source = new FormData(e.target).get("source");
+    try {
+      await api("/api/torrents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source }) });
+      e.target.reset();
+      toast("Торрент добавлен — загружаю каталог");
+      pollTorrents();
+    } catch (err) { toast(err.message); }
+  });
+  $("#torrent-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-del-torrent]"); if (!b) return;
+    if (!confirm("Удалить торрент и его коллекцию из библиотеки? Скачанные книги останутся в кэше.")) return;
+    await api(`/api/torrents/${b.dataset.delTorrent}`, { method: "DELETE" });
+    pollTorrents();
+    loadCollections();
+  });
   $("#coll-list").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-del]"); if (!b) return;
     if (!confirm("Удалить коллекцию из базы? Файлы книг не будут затронуты.")) return;
@@ -339,6 +367,34 @@ function bind() {
       pollImport();
     } catch (err) { status.textContent = err.message; status.classList.add("error"); }
   });
+}
+
+const fmtBytes = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + " ГБ"
+  : n >= 1048576 ? (n / 1048576).toFixed(1) + " МБ" : Math.round(n / 1024) + " КБ");
+
+let torrentTimer = null;
+let torrentBusy = new Set();
+async function pollTorrents() {
+  clearTimeout(torrentTimer);
+  let list;
+  try { list = await api("/api/torrents"); } catch { return; }
+  $("#torrent-list").innerHTML = list.map((t) => {
+    const stats = [];
+    if (t.peers !== undefined) stats.push(`пиров: ${t.peers}${t.known ? " из " + t.known : ""}`);
+    if (t.rate) stats.push(`${fmtBytes(t.rate)}/с`);
+    if (t.size) stats.push(`раздача ${fmtBytes(t.size)}`);
+    if (t.cached) stats.push(`скачано ${fmtBytes(t.cached)}`);
+    return `<div class="coll torrent ${t.state}"><div>
+        <b>${esc(t.name || t.info_hash)}</b>
+        <small class="${t.error ? "err" : ""}">${esc(t.error ? "Ошибка: " + t.error : t.message || "")}</small>
+        ${stats.length ? `<small>${esc(stats.join(" · "))}</small>` : ""}
+      </div><button data-del-torrent="${t.info_hash}">Удалить</button></div>`;
+  }).join("");
+  const busy = new Set(list.filter((t) => t.busy).map((t) => t.info_hash));
+  const finished = [...torrentBusy].some((h) => !busy.has(h));
+  torrentBusy = busy;
+  if (finished) loadCollections(state.coll);
+  if ($("#dlg-collections").open || busy.size) torrentTimer = setTimeout(pollTorrents, busy.size ? 1000 : 3000);
 }
 
 async function pollImport() {
@@ -384,12 +440,12 @@ function pywebviewReady() {
 async function initAppFeatures() {
   const info = await api("/api/ping").catch(() => ({}));
   if (!info.local) return;
-  $("#import-form").addEventListener("click", async (e) => {
+  $("#dlg-collections").addEventListener("click", async (e) => {
     const b = e.target.closest(".pick"); if (!b) return;
     b.disabled = true;
     try {
       const path = await pickPath(b.dataset.pick);
-      if (path) $(`#import-form [name=${b.dataset.target}]`).value = path;
+      if (path) b.closest("form").querySelector(`[name=${b.dataset.target}]`).value = path;
     } catch (err) { toast("Ошибка: " + (err.message || err)); }
     finally { b.disabled = false; }
   });
@@ -423,3 +479,4 @@ bind();
 initAppFeatures();
 loadCollections().catch((e) => toast("Ошибка: " + e.message));
 api("/api/import-status").then((s) => { if (s.running) { $("#dlg-collections").showModal(); pollImport(); } });
+pollTorrents();
