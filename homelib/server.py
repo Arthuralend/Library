@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import re
+import socketserver
 import subprocess
 import sys
 import threading
@@ -364,10 +365,23 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
     return Handler
 
 
+class LocalHTTPServer(ThreadingHTTPServer):
+    """Без socket.getfqdn() при старте: на macOS этот DNS/mDNS-запрос вызывает
+    системный вопрос «Разрешить поиск устройств в локальной сети?»."""
+
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 def create_server(db_path: str, host: str = "127.0.0.1", port: int = 8080,
                   allow_remote_admin: bool = False, desktop: bool = False) -> ThreadingHTTPServer:
     lib = Library(db_path)
-    httpd = ThreadingHTTPServer((host, port),
+    httpd = LocalHTTPServer((host, port),
                                 make_handler(lib, ImportState(), allow_remote_admin, desktop))
     httpd.lib = lib  # type: ignore[attr-defined]
     httpd.daemon_threads = True

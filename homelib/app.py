@@ -123,6 +123,8 @@ class DesktopApi:
         book = self._lib.book(book_id)
         if not book:
             raise ValueError("Книга не найдена")
+        if book["ext"] != "fb2":
+            raise ValueError("Читать в приложении можно только FB2 — эту книгу можно сохранить")
         win = self._readers.get(book_id)
         if win is not None and win in webview.windows:
             win.show()
@@ -170,12 +172,22 @@ def _smoke(window, api: DesktopApi, out: str) -> None:
         if sys.platform == "darwin":
             subprocess.run(["screencapture", "-x", f"{out}-{name}.png"], check=False)
 
+    def wait(cond: str, timeout: float = 30) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            if window.evaluate_js(f"!!({cond})"):
+                return True
+            time.sleep(0.3)
+        return False
+
     try:
-        time.sleep(3)
-        window.evaluate_js("document.querySelector('#side-list .item') && document.querySelector('#side-list .item').click()")
-        time.sleep(1.5)
-        window.evaluate_js("document.querySelector('#books tbody tr[data-id]') && document.querySelector('#books tbody tr[data-id]').click()")
-        time.sleep(2)
+        wait("window.pywebview && document.body.classList.contains('desktop')")
+        wait("document.querySelector('#side-list .item')")
+        window.evaluate_js("document.querySelector('#side-list .item').click()")
+        wait("document.querySelector('#books tbody tr[data-id]')")
+        window.evaluate_js("document.querySelector('#books tbody tr[data-id]').click()")
+        wait("document.querySelector('#details h2')")
+        time.sleep(1)
         result = window.evaluate_js(
             "JSON.stringify({brand: document.querySelector('.brand').textContent,"
             " rows: document.querySelectorAll('#books tbody tr[data-id]').length,"
@@ -183,8 +195,8 @@ def _smoke(window, api: DesktopApi, out: str) -> None:
             " pywebview: !!window.pywebview, desktop: document.body.classList.contains('desktop'),"
             " pick: !document.querySelector('.pick').hidden, quit: !document.getElementById('btn-quit').hidden})")
         shot("main")
-        first = api._lib.books(api._lib.collections()[0]["id"], limit=1)["items"][0]["id"]
-        api.open_reader(first)
+        books = api._lib.books(api._lib.collections()[0]["id"], limit=100)["items"]
+        api.open_reader(next(b["id"] for b in books if b["ext"] == "fb2"))
         time.sleep(3)
         shot("reader")
         with open(out + ".json", "w", encoding="utf-8") as fh:
