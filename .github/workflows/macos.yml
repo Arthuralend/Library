@@ -55,6 +55,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
+            dist/*.png
       - name: Publish to release "macos-latest"
         uses: softprops/action-gh-release@v2
         with:
@@ -67,7 +68,8 @@ jobs:
 
             * **HomeLib-…-macOS-arm64.dmg** — для Mac на Apple Silicon (M1/M2/M3/M4).
             * **HomeLib-…-macOS-x86_64.dmg** — для Mac на Intel.
-            * **HomeLib-macOS-lite.zip** — лёгкая версия, нужен установленный Python 3.
+            * **HomeLib-macOS-lite.zip** — лёгкая версия (открывается в браузере), нужен Python 3.
+            * `ci-screenshot-*.png` — скриншоты автоматической проверки сборки.
 
             Приложение не подписано сертификатом Apple: при первом запуске щёлкните по нему
             правой кнопкой → «Открыть» (или Системные настройки → Конфиденциальность и
@@ -75,3 +77,4 @@ jobs:
           files: |
             dist/*.dmg
             dist/*.zip
+            dist/*.png

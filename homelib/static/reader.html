@@ -74,6 +74,12 @@
     bar.style.width = (ratio() * 100).toFixed(2) + "%";
     clearTimeout(t); t = setTimeout(() => set(key, ratio().toFixed(5)), 300);
   });
+  // В окне приложения HomeLib — сохранение через системный диалог.
+  document.querySelector('a[href$="/download"]').addEventListener("click", (e) => {
+    if (!window.pywebview || !window.pywebview.api) return;
+    e.preventDefault();
+    window.pywebview.api.save_book({{BOOK_ID}}, "");
+  });
   const saved = Number(get(key));
   if (saved > 0) addEventListener("load", () => scrollTo(0, saved * (document.body.scrollHeight - innerHeight)));
 })();

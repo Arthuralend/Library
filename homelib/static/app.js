@@ -299,7 +299,7 @@ function bind() {
     const tr = e.target.closest("tr[data-id]"); if (tr) showBook(Number(tr.dataset.id));
   });
   $("#books tbody").addEventListener("dblclick", (e) => {
-    const tr = e.target.closest("tr[data-id]"); if (tr) window.open(`/api/books/${tr.dataset.id}/read`, "_blank");
+    const tr = e.target.closest("tr[data-id]"); if (tr) openReader(Number(tr.dataset.id));
   });
   $("#details").addEventListener("click", (e) => {
     const a = e.target.closest("[data-author],[data-series],[data-genre],[data-fav]"); if (!a) return;
@@ -313,7 +313,7 @@ function bind() {
     const rows = $$("#books tbody tr[data-id]");
     if (!rows.length || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
     const i = rows.findIndex((r) => Number(r.dataset.id) === state.selectedBook);
-    if (e.key === "Enter" && i >= 0) { window.open(`/api/books/${state.selectedBook}/read`, "_blank"); return; }
+    if (e.key === "Enter" && i >= 0) { openReader(state.selectedBook); return; }
     const next = rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
     e.preventDefault();
     showBook(Number(next.dataset.id));
@@ -350,9 +350,65 @@ async function pollImport() {
   else if (!s.error) { toast(s.message); $("#import-form").reset(); loadCollections(); }
 }
 
+// Режим окна приложения (pywebview): чтение в отдельном окне, системные диалоги.
+const desktop = { on: false };
+
+function openReader(id) {
+  if (desktop.on) {
+    window.pywebview.api.open_reader(id).catch((e) => toast("Ошибка: " + (e.message || e)));
+    return;
+  }
+  window.open(`/api/books/${id}/read`, "_blank");
+}
+
+async function saveBook(id, fmt) {
+  try {
+    const path = await window.pywebview.api.save_book(id, fmt || "");
+    if (path) toast("Сохранено: " + path.split(/[\\/]/).pop());
+  } catch (e) { toast("Ошибка: " + (e.message || e)); }
+}
+
+async function pickPath(kind) {
+  if (desktop.on) return window.pywebview.api.pick(kind);
+  const res = await api("/api/pick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
+  return res.path;
+}
+
+function pywebviewReady() {
+  return new Promise((resolve) => {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.pick) return resolve();
+    window.addEventListener("pywebviewready", resolve, { once: true });
+  });
+}
+
 async function initAppFeatures() {
   const info = await api("/api/ping").catch(() => ({}));
   if (!info.local) return;
+  $("#import-form").addEventListener("click", async (e) => {
+    const b = e.target.closest(".pick"); if (!b) return;
+    b.disabled = true;
+    try {
+      const path = await pickPath(b.dataset.pick);
+      if (path) $(`#import-form [name=${b.dataset.target}]`).value = path;
+    } catch (err) { toast("Ошибка: " + (err.message || err)); }
+    finally { b.disabled = false; }
+  });
+
+  if (info.desktop) {
+    await pywebviewReady();
+    desktop.on = true;
+    document.body.classList.add("desktop");
+    $$(".pick").forEach((b) => (b.hidden = false));
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest("a[href]"); if (!a) return;
+      const m = a.getAttribute("href").match(/^\/api\/books\/(\d+)\/(read|download)(?:\?fmt=(\w+))?$/);
+      if (!m) return;
+      e.preventDefault();
+      if (m[2] === "read") openReader(Number(m[1])); else saveBook(Number(m[1]), m[3]);
+    }, true);
+    return;
+  }
+
   $("#btn-quit").hidden = false;
   if (info.can_pick) $$(".pick").forEach((b) => (b.hidden = false));
   $("#btn-quit").addEventListener("click", async () => {
@@ -360,14 +416,6 @@ async function initAppFeatures() {
     await api("/api/shutdown", { method: "POST" }).catch(() => {});
     document.body.innerHTML = `<div class="stopped">HomeLib остановлен. Эту вкладку можно закрыть.<br>
       Чтобы снова открыть библиотеку, запустите приложение HomeLib.</div>`;
-  });
-  $("#import-form").addEventListener("click", async (e) => {
-    const b = e.target.closest(".pick"); if (!b) return;
-    b.disabled = true;
-    try {
-      const res = await api("/api/pick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: b.dataset.pick }) });
-      if (res.path) $(`#import-form [name=${b.dataset.target}]`).value = res.path;
-    } finally { b.disabled = false; }
   });
 }
 

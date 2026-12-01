@@ -70,6 +70,18 @@ class BookNotFound(Exception):
     pass
 
 
+def book_payload(lib: Library, book: dict, fmt: str = "") -> tuple[bytes, str, str]:
+    """(данные, имя файла, MIME) для скачивания книги как есть или в zip."""
+    data = read_book(lib, book)
+    inner_name = f"{book_filename(book)}.{book['ext']}"
+    if fmt == "zip":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(inner_name, data)
+        return buf.getvalue(), inner_name + ".zip", "application/zip"
+    return data, inner_name, opds.MIME.get(book["ext"], "application/octet-stream")
+
+
 _names_cache: dict[str, tuple[float, set[str]]] = {}
 _names_lock = threading.Lock()
 
@@ -111,7 +123,8 @@ def read_book(lib: Library, book: dict) -> bytes:
     raise BookNotFound(f"Файл {inner} не найден в {archive}")
 
 
-def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool):
+def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
+                 desktop: bool = False):
     class Handler(BaseHTTPRequestHandler):
         server_version = "HomeLib/1.0"
         protocol_version = "HTTP/1.1"
@@ -215,7 +228,7 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool):
                 return self._json(state.snapshot())
             if parts == ["ping"]:
                 return self._json({"app": "homelib", "can_pick": sys.platform == "darwin",
-                                   "local": self._is_local()})
+                                   "local": self._is_local(), "desktop": desktop})
             if parts == ["pick"] and method == "POST":
                 return self._json({"path": pick_path(self._body().get("kind", "file"))})
             if parts == ["shutdown"] and method == "POST":
@@ -329,17 +342,7 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool):
             self._send(200, cover[1], cover[0], {"Cache-Control": "max-age=86400"})
 
         def _download(self, book: dict, fmt: str):
-            data = read_book(lib, book)
-            name = book_filename(book)
-            inner_name = f"{name}.{book['ext']}"
-            if fmt == "zip":
-                buf = io.BytesIO()
-                with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-                    zf.writestr(inner_name, data)
-                data, out_name, ctype = buf.getvalue(), inner_name + ".zip", "application/zip"
-            else:
-                out_name = inner_name
-                ctype = opds.MIME.get(book["ext"], "application/octet-stream")
+            data, out_name, ctype = book_payload(lib, book, fmt)
             ascii_name = out_name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "")
             disp = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(out_name)}"
             self._send(200, data, ctype, {"Content-Disposition": disp})
@@ -362,9 +365,11 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool):
 
 
 def create_server(db_path: str, host: str = "127.0.0.1", port: int = 8080,
-                  allow_remote_admin: bool = False) -> ThreadingHTTPServer:
+                  allow_remote_admin: bool = False, desktop: bool = False) -> ThreadingHTTPServer:
     lib = Library(db_path)
-    httpd = ThreadingHTTPServer((host, port), make_handler(lib, ImportState(), allow_remote_admin))
+    httpd = ThreadingHTTPServer((host, port),
+                                make_handler(lib, ImportState(), allow_remote_admin, desktop))
+    httpd.lib = lib  # type: ignore[attr-defined]
     httpd.daemon_threads = True
     return httpd
 
