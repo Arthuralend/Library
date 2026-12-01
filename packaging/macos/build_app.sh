@@ -9,6 +9,8 @@ HERE="$ROOT/packaging/macos"
 BUILD="$ROOT/build/macos"
 DIST="$ROOT/dist"
 ARCH="$(uname -m)"
+TARGET_ARCH="${TARGET_ARCH:-}"   # universal2 — приложение для Apple Silicon и Intel сразу
+[ "$TARGET_ARCH" = "universal2" ] && ARCH=universal
 VERSION="$(cd "$ROOT" && python3 -c 'import homelib; print(homelib.__version__)')"
 PY="${PYTHON:-python3}"
 
@@ -29,6 +31,7 @@ cd "$ROOT"
   --hidden-import homelib.server \
   --hidden-import webview.platforms.cocoa \
   --add-data "$ROOT/homelib/static:homelib/static" \
+  ${TARGET_ARCH:+--target-arch "$TARGET_ARCH"} \
   --distpath "$DIST" --workpath "$BUILD/work" --specpath "$BUILD" \
   "$HERE/run_homelib.py"
 

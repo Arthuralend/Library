@@ -12,31 +12,34 @@ on:
 permissions:
   contents: write
 
+env:
+  # Универсальный Python с python.org (arm64 + x86_64) — из него собирается universal2-приложение,
+  # которое работает и на Apple Silicon, и на Intel. Сборка идёт на Intel-маке: у GitHub
+  # машины на Apple Silicon часто недоступны из-за очереди.
+  PY_VERSION: "3.12.10"
+
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15        # Apple Silicon (M1–M4)
-            arch: arm64
-          - runner: macos-15-intel  # Intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Install universal2 Python from python.org
+        run: |
+          curl -fsSLo python.pkg "https://www.python.org/ftp/python/${PY_VERSION}/python-${PY_VERSION}-macos11.pkg"
+          sudo installer -pkg python.pkg -target /
+          PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
+          "$PY" -c "import platform, sysconfig; print(platform.machine(), sysconfig.get_platform())"
+          echo "PY=$PY" >> "$GITHUB_ENV"
       - name: Tests
         run: |
           set -o pipefail
-          python -m unittest discover tests 2>&1 | tee build.log
-      - name: Build HomeLib.app + DMG
+          "$PY" -m unittest discover tests 2>&1 | tee build.log
+      - name: Build HomeLib.app + DMG (universal2)
         run: |
           set -o pipefail
           chmod +x packaging/macos/build_app.sh
-          PYTHON=python packaging/macos/build_app.sh 2>&1 | tee build.log
+          PYTHON="$PY" TARGET_ARCH=universal2 packaging/macos/build_app.sh 2>&1 | tee build.log
+          lipo -info dist/HomeLib.app/Contents/MacOS/HomeLib
       - name: Report error
         if: failure()
         run: |
@@ -47,11 +50,10 @@ jobs:
             echo "::error title=HomeLib.log::$msg"
           fi
       - name: Build lite app
-        if: matrix.arch == 'arm64'
-        run: python packaging/macos/build_lite_app.py dist
+        run: '"$PY" packaging/macos/build_lite_app.py dist'
       - uses: actions/upload-artifact@v4
         with:
-          name: HomeLib-macOS-${{ matrix.arch }}
+          name: HomeLib-macOS
           path: |
             dist/*.dmg
             dist/*.zip
@@ -66,14 +68,13 @@ jobs:
           body: |
             Автоматическая сборка из ветки `${{ github.ref_name }}` (${{ github.sha }}).
 
-            * **HomeLib-…-macOS-arm64.dmg** — для Mac на Apple Silicon (M1/M2/M3/M4).
-            * **HomeLib-…-macOS-x86_64.dmg** — для Mac на Intel.
+            * **HomeLib-…-macOS-universal.dmg** — для любого Mac (Apple Silicon M1–M4 и Intel).
             * **HomeLib-macOS-lite.zip** — лёгкая версия (открывается в браузере), нужен Python 3.
             * `ci-screenshot-*.png` — скриншоты автоматической проверки сборки.
 
-            Приложение не подписано сертификатом Apple: при первом запуске щёлкните по нему
-            правой кнопкой → «Открыть» (или Системные настройки → Конфиденциальность и
-            безопасность → «Всё равно открыть»).
+            Приложение не подписано сертификатом Apple: при первом запуске откройте
+            Системные настройки → Конфиденциальность и безопасность → «Всё равно открыть»
+            (или выполните в Терминале `xattr -dr com.apple.quarantine /Applications/HomeLib.app`).
           files: |
             dist/*.dmg
             dist/*.zip

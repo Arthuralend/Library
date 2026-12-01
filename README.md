@@ -32,8 +32,7 @@
 
 | Файл | Для кого |
 |---|---|
-| `HomeLib-…-macOS-arm64.dmg` | Mac на Apple Silicon (M1–M4). Python не нужен |
-| `HomeLib-…-macOS-x86_64.dmg` | Mac на Intel. Python не нужен |
+| `HomeLib-…-macOS-universal.dmg` | любой Mac: Apple Silicon (M1–M4) и Intel. Python не нужен |
 | `HomeLib-macOS-lite.zip` | лёгкая версия (≈100 КБ, работает в браузере), нужен Python 3.9+ |
 
 1. Откройте `.dmg` и перетащите **HomeLib** в «Программы».
