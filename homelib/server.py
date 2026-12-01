@@ -261,6 +261,9 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
             if len(parts) == 2 and parts[0] == "torrents" and method == "DELETE" and manager:
                 manager.remove(parts[1])
                 return self._json({"ok": True})
+            if parts == ["prefetch"] and method == "POST" and manager:
+                manager.prefetch([int(i) for i in self._body().get("ids", [])])
+                return self._json({"ok": True})
             if parts == ["ping"]:
                 return self._json({"app": "homelib", "can_pick": sys.platform == "darwin",
                                    "local": self._is_local(), "desktop": desktop})
@@ -287,6 +290,12 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                     return self._json(lib.series(coll, q.get("letter", ""), q.get("q", ""), limit, offset))
                 if what == "genres":
                     return self._json(lib.genres(coll))
+                if what == "descriptions" and manager:
+                    if method == "POST":
+                        manager.describe_all(coll)
+                    elif method == "DELETE":
+                        manager.describe_stop(coll)
+                    return self._json(manager.describe_status(coll))
                 if what == "languages":
                     return self._json(lib.languages(coll))
                 if what == "books":
@@ -364,7 +373,20 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                 book["archive"] = book["folder"]
                 book["available"] = bool(manager and manager.archive(th, book["folder"]))
                 book["cached"] = bool(book["available"] and manager.is_cached(th, book["folder"], inner))
-                load = book["cached"] or fetch
+                load = book["cached"]
+                if not load and book["ext"] == "fb2" and book["available"]:
+                    # Книга не скачана: описание — из базы или блоками по 16 КБ (без обложки).
+                    desc = lib.get_description(book)
+                    if desc is None and fetch:
+                        try:
+                            desc = manager.book_description(book, th)
+                        except TorrentError as exc:
+                            book["torrent_error"] = str(exc)
+                    if desc is not None:
+                        book.update({k: v for k, v in desc.items() if k != "missing"})
+                        book["preview"] = True
+                    else:
+                        book["need_description"] = True
             else:
                 book["archive"] = archive
                 book["available"] = archive_has(archive, inner)

@@ -43,6 +43,7 @@ async function loadCollections(selectId) {
   const list = await api("/api/collections");
   const sel = $("#collection");
   sel.innerHTML = list.map((c) => `<option value="${c.id}">${esc(c.name)} (${c.book_count})</option>`).join("");
+  state.collections = list;
   renderCollectionList(list);
   if (!list.length) {
     state.coll = null;
@@ -60,7 +61,8 @@ async function loadCollections(selectId) {
 function renderCollectionList(list) {
   $("#coll-list").innerHTML = list.length
     ? list.map((c) => `<div class="coll"><div><b>${esc(c.name)}</b> — ${c.book_count} книг${c.version ? `, версия ${esc(c.version)}` : ""}
-        ${c.torrent_hash ? `<small>📡 Из торрента — книги загружаются по требованию</small>`
+        ${c.torrent_hash ? `<small>📡 Из торрента — книги загружаются по требованию</small>
+            <div class="desc-status" data-desc="${c.id}"></div>`
           : `<small>INPX: ${esc(c.inpx_path)}</small><small>Книги: ${esc(c.lib_dir)}</small>`}</div>
         <button data-del="${c.id}">Удалить</button></div>`).join("")
     : `<p class="hint">Нет импортированных коллекций.</p>`;
@@ -192,6 +194,12 @@ async function loadBooks(params, title, append = false) {
   $("#more").textContent = `Показать ещё (${state.offset} из ${res.total})`;
   $("#empty").textContent = res.total ? "" : "Книг не найдено";
   if (!append) $("#list-title").textContent = `${title} — ${res.total}`;
+  // Торрент-коллекция: заранее подгружаем описания книг из списка (по 16–32 КБ на книгу).
+  const coll = (state.collections || []).find((c) => c.id === state.coll);
+  if (coll && coll.torrent_hash && res.items.length) {
+    api("/api/prefetch", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: res.items.slice(0, 60).map((b) => b.id) }) }).catch(() => {});
+  }
 }
 
 function torrentNote(b) {
@@ -200,8 +208,7 @@ function torrentNote(b) {
     <button data-fetch="${b.id}">↻ Попробовать ещё раз</button>`;
   if (b.cached) return `<div class="torrent-note ok">📡 Из торрента · уже скачана, откроется сразу</div>`;
   return `<div class="torrent-note">📡 Из торрента · ещё не скачана. Книга загрузится при открытии
-    (только нужная часть архива).</div>
-    <button data-fetch="${b.id}">Загрузить описание и обложку</button>`;
+    (только нужная часть архива)${b.preview ? ", обложка появится после этого" : ""}.</div>`;
 }
 
 async function showBook(id, fetch = false) {
@@ -213,6 +220,7 @@ async function showBook(id, fetch = false) {
   try { b = await api(`/api/books/${id}${fetch ? "?fetch=1" : ""}`); }
   catch (e) { box.innerHTML = `<div class="warn">${esc(e.message)}</div>`; return; }
   if (state.selectedBook !== id) return;
+  if (b.need_description && !fetch) setTimeout(() => state.selectedBook === id && showBook(id, true), 0);
   const authors = b.author_list.map((a) => `<a data-author="${a.id}" data-name="${esc(a.name)}">${esc(a.name)}</a>`).join(", ");
   const series = b.series ? `<div class="meta">Серия: <a data-series="${b.series_id}" data-name="${esc(b.series)}">${esc(b.series)}</a>${b.serno ? " #" + b.serno : ""}</div>` : "";
   const pub = [b.publisher, b.city, b.year].filter(Boolean).join(", ");
@@ -233,7 +241,8 @@ async function showBook(id, fetch = false) {
       <a href="/api/books/${id}/download?fmt=zip"><button>⬇ ZIP</button></a>` : ""}
       <button data-fav="${id}">${b.favorite ? "★ В избранном" : "☆ В избранное"}</button>
     </div>
-    ${b.annotation ? `<div class="annotation">${b.annotation}</div>` : ""}
+    ${b.annotation ? `<div class="annotation">${b.annotation}</div>`
+      : b.need_description && !b.torrent_error ? `<div class="annotation muted">Загружаю описание из торрента…</div>` : ""}
     ${b.parse_error ? `<div class="warn">Не удалось разобрать FB2: ${esc(b.parse_error)}</div>` : ""}`;
 }
 
@@ -343,6 +352,13 @@ function bind() {
       pollTorrents();
     } catch (err) { toast(err.message); }
   });
+  $("#coll-list").addEventListener("click", async (e) => {
+    const start = e.target.closest("[data-desc-start]");
+    const stop = e.target.closest("[data-desc-stop]");
+    if (start) await api(`/api/c/${start.dataset.descStart}/descriptions`, { method: "POST" });
+    if (stop) await api(`/api/c/${stop.dataset.descStop}/descriptions`, { method: "DELETE" });
+    if (start || stop) pollDescriptions();
+  });
   $("#torrent-list").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-del-torrent]"); if (!b) return;
     if (!confirm("Удалить торрент и его коллекцию из библиотеки? Скачанные книги останутся в кэше.")) return;
@@ -394,7 +410,32 @@ async function pollTorrents() {
   const finished = [...torrentBusy].some((h) => !busy.has(h));
   torrentBusy = busy;
   if (finished) loadCollections(state.coll);
+  if ($("#dlg-collections").open) pollDescriptions();
   if ($("#dlg-collections").open || busy.size) torrentTimer = setTimeout(pollTorrents, busy.size ? 1000 : 3000);
+}
+
+async function pollDescriptions() {
+  for (const box of $$(".desc-status[data-desc]")) {
+    let st;
+    try { st = await api(`/api/c/${box.dataset.desc}/descriptions`); } catch { continue; }
+    const left = st.total - st.done;
+    const pct = st.total ? Math.floor((st.done / st.total) * 100) : 0;
+    let html = `<div class="desc-head">Описания книг: <b>${st.done}</b> из ${st.total} (${pct}%) · в базе ${fmtBytes(st.bytes)}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>`;
+    if (st.running) {
+      const eta = st.per_second > 0 ? Math.ceil(left / st.per_second / 60) : null;
+      html += `<small>Загружается… трафик ${fmtBytes(st.traffic || 0)}${eta ? `, осталось ~${eta < 120 ? eta + " мин" : Math.round(eta / 60) + " ч"}` : ""}</small>
+        <button data-desc-stop="${box.dataset.desc}">Остановить</button>`;
+    } else if (left > 0) {
+      html += `<small>Скачать оставшиеся: примерно ${fmtBytes(st.estimate_traffic)} трафика,
+        ${fmtBytes(st.estimate_disk)} на диске. Обложки и тексты книг не скачиваются.</small>
+        ${st.error ? `<small class="err">${esc(st.error)}</small>` : ""}
+        <button data-desc-start="${box.dataset.desc}">Скачать описания всех книг</button>`;
+    } else {
+      html += `<small>Все описания скачаны.</small>`;
+    }
+    box.innerHTML = html;
+  }
 }
 
 async function pollImport() {

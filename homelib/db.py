@@ -1,6 +1,7 @@
 """Хранилище библиотеки на SQLite: импорт INPX и запросы для интерфейса."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -83,6 +84,13 @@ CREATE TABLE IF NOT EXISTS torrents (
     magnet    TEXT,
     added_at  REAL
 );
+CREATE TABLE IF NOT EXISTS descriptions (   -- описания книг, полученные из торрента
+    folder     TEXT NOT NULL,
+    file       TEXT NOT NULL,
+    data       TEXT NOT NULL,                -- JSON: аннотация, издательство, ISBN…
+    fetched_at REAL,
+    PRIMARY KEY (folder, file)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS favorites (
     book_id  INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
     added_at REAL
@@ -432,6 +440,37 @@ class Library:
             else:
                 self.conn.execute("DELETE FROM favorites WHERE book_id = ?", (book_id,))
             self.conn.commit()
+
+    # ---------------------------------------------------- сохранённые описания
+    def get_description(self, book: dict) -> dict | None:
+        row = self.conn.execute("SELECT data FROM descriptions WHERE folder = ? AND file = ?",
+                                (book["folder"], book["file"])).fetchone()
+        return json.loads(row["data"]) if row else None
+
+    def save_description(self, book: dict, data: dict) -> None:
+        with self._write_lock:
+            self.conn.execute("INSERT OR REPLACE INTO descriptions VALUES (?,?,?,?)",
+                              (book["folder"], book["file"], json.dumps(data, ensure_ascii=False),
+                               time.time()))
+            self.conn.commit()
+
+    def books_without_description(self, coll_id: int, limit: int = 1000) -> list[dict]:
+        return self._all(
+            "SELECT id, folder, file, ext FROM books b WHERE collection_id = ? AND deleted = 0 AND ext = 'fb2'"
+            " AND NOT EXISTS (SELECT 1 FROM descriptions d WHERE d.folder = b.folder AND d.file = b.file)"
+            " ORDER BY folder, CAST(file AS INTEGER), file LIMIT ?", (coll_id, limit))
+
+    def description_stats(self, coll_id: int) -> dict:
+        total = self.conn.execute(
+            "SELECT count(*) FROM books WHERE collection_id = ? AND deleted = 0 AND ext = 'fb2'",
+            (coll_id,)).fetchone()[0]
+        done = self.conn.execute(
+            "SELECT count(*) FROM books b JOIN descriptions d ON d.folder = b.folder AND d.file = b.file"
+            " WHERE b.collection_id = ? AND b.deleted = 0 AND b.ext = 'fb2'", (coll_id,)).fetchone()[0]
+        size = self.conn.execute(
+            "SELECT coalesce(sum(length(d.data)), 0) FROM books b JOIN descriptions d"
+            " ON d.folder = b.folder AND d.file = b.file WHERE b.collection_id = ?", (coll_id,)).fetchone()[0]
+        return {"total": total, "done": done, "bytes": size}
 
     def torrent_collections(self, info_hash: str) -> list[dict]:
         return self._all("SELECT * FROM collections WHERE torrent_hash = ?", (info_hash,))

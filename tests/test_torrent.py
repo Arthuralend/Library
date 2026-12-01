@@ -64,10 +64,10 @@ def build_library(root: str, version: int) -> None:
             z.writestr(n, text.encode())
 
 
-def make_torrent(root: str, out: str, trackers=()) -> bytes:
+def make_torrent(root: str, out: str, trackers=(), piece=PIECE) -> bytes:
     fs = lt.file_storage()
     lt.add_files(fs, os.path.join(root, "lib"))
-    ct = lt.create_torrent(fs, PIECE, flags=lt.create_torrent.v1_only)
+    ct = lt.create_torrent(fs, piece, flags=lt.create_torrent.v1_only)
     for t in trackers:
         ct.add_tracker(t)
     lt.set_piece_hashes(ct, root)
@@ -201,6 +201,46 @@ class TorrentLibraryTest(unittest.TestCase):
         from homelib import server
         info = server.read_book(self.lib, book)
         self.assertIn("Аннотация 102".encode(), info)
+
+    def test_descriptions_without_whole_pieces(self):
+        """Описание книги — блоками по 16 КБ, без загрузки кусков по 1 МБ."""
+        big = os.path.join(self.tmp, "big.torrent")
+        make_torrent(self.src, big, piece=1024 * 1024)
+        seeder = Seeder(self.src, big)
+        try:
+            m = TorrentManager(self.lib, os.path.join(self.tmp, "cache2"), use_dht=False,
+                               extra_peers=[("127.0.0.1", seeder.port)])
+            h = m.add(big)
+            self.assertEqual(wait_ready(m, h)["state"], "ready")
+            coll = self.lib.collections()[0]
+            s = m.session(h)
+            stored = m.store.size()
+            before = s.bytes_down
+            book = self.lib.books(coll["id"], title="Книга 203")["items"][0]
+            desc = m.book_description(book, h)
+            self.assertIn("Аннотация 203", desc["annotation"])
+            self.assertEqual(desc["publisher"], "Изд-во")
+            self.assertLess(s.bytes_down - before, 200 * 1024, "описание не должно тянуть кусок целиком")
+            self.assertEqual(m.store.size(), stored, "непроверенные блоки не попадают в кэш кусков")
+            self.assertFalse(m.is_cached(h, book["folder"], f"{book['file']}.fb2"))
+            # Сохранено в базе: второй раз — без сети.
+            before = s.bytes_down
+            self.assertEqual(m.book_description(book, h), desc)
+            self.assertEqual(s.bytes_down, before)
+
+            # Вся коллекция в фоне.
+            m.describe_all(coll["id"])
+            end = time.time() + 60
+            while m.describe_status(coll["id"])["running"] and time.time() < end:
+                time.sleep(0.2)
+            st = m.describe_status(coll["id"])
+            self.assertEqual((st["done"], st["total"]), (15, 15), st)
+            self.assertLess(st["traffic"], 2 * 1024 * 1024, st)   # раздача ~9 МБ
+            # Чтение книги после этого — как обычно, целыми проверенными кусками.
+            data = m.read_book(h, book["folder"], f"{book['file']}.fb2")
+            self.assertIn("Глава 1".encode(), data)
+        finally:
+            seeder.close()
 
     def test_magnet(self):
         m = self.manager()

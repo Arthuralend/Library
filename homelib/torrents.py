@@ -14,20 +14,25 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import io
+import struct
 import os
 import threading
 import time
 import traceback
 import urllib.request
 import zipfile
+import zlib
 
 from .bt import PieceStore, TorrentError, TorrentSession
 from .bt.dht import DHT
 from .bt.metainfo import FileEntry, Metainfo, parse_magnet
+from . import fb2
 from .db import Library
 
 FETCH_TIMEOUT = 240      # сек. на получение кусков книги
 META_TIMEOUT = 900       # сек. на метаданные по magnet-ссылке
+DESCRIBE_TRAFFIC = 24 * 1024   # примерный трафик на описание одной книги (1–2 блока по 16 КБ)
+DESCRIBE_DISK = 900            # примерный размер сохранённого описания, байт
 
 
 class NotCached(Exception):
@@ -37,8 +42,9 @@ class NotCached(Exception):
 class TorrentFile(io.RawIOBase):
     """Файл внутри торрента как обычный файл с seek/read: недостающие куски докачиваются."""
 
-    def __init__(self, manager: "TorrentManager", info_hash: str, entry: FileEntry, local_only: bool):
-        self.m, self.h, self.entry, self.local_only = manager, info_hash, entry, local_only
+    def __init__(self, manager: "TorrentManager", info_hash: str, entry: FileEntry, local_only: bool,
+                 peek: bool = False):
+        self.m, self.h, self.entry, self.local_only, self.peek = manager, info_hash, entry, local_only, peek
         self.pos = 0
 
     def readable(self):
@@ -59,7 +65,10 @@ class TorrentFile(io.RawIOBase):
         n = min(len(b), self.entry.length - self.pos)
         if n <= 0:
             return 0
-        data = self.m.read_range(self.h, self.entry, self.pos, n, self.local_only)
+        if self.peek:
+            data = self.m.peek_range(self.h, self.entry, self.pos, n)
+        else:
+            data = self.m.read_range(self.h, self.entry, self.pos, n, self.local_only)
         b[:n] = data
         self.pos += n
         return n
@@ -81,6 +90,8 @@ class TorrentManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._dht: DHT | None = None
         self._history: list[Metainfo] | None = None
+        self._central: dict[tuple[str, str], dict[str, tuple[int, int, int]]] = {}
+        self.describe_jobs: dict[int, dict] = {}
         lib.conn.execute(
             "CREATE TABLE IF NOT EXISTS torrent_history (info_hash TEXT PRIMARY KEY, name TEXT,"
             " torrent BLOB, replaced_at REAL)")
@@ -351,6 +362,184 @@ class TorrentManager:
         if data is None:
             raise TorrentError("кусок пропал из кэша")
         return data
+
+    # ------------------------------------------------------ описания книг
+    def peek_range(self, info_hash: str, entry: FileEntry, offset: int, length: int) -> bytes:
+        """Как read_range, но недостающее берётся блоками по 16 КБ, без загрузки кусков целиком."""
+        s = self.session(info_hash)
+        meta = s.meta
+        start = entry.offset + offset
+        try:
+            return self.read_range(info_hash, entry, offset, length, local_only=True)
+        except NotCached:
+            pass
+
+        async def fetch():
+            parts = []
+            for i in meta.pieces_for(start, length):
+                piece_start = i * meta.piece_length
+                lo = max(start, piece_start) - piece_start
+                hi = min(start + length, piece_start + meta.piece_size(i)) - piece_start
+                parts.append(s.fetch_blocks(i, lo, hi - lo, FETCH_TIMEOUT))
+            return b"".join(await asyncio.gather(*parts))
+
+        return self._run(fetch(), FETCH_TIMEOUT)
+
+    def _central_dir(self, info_hash: str, folder: str) -> dict[str, tuple[int, int, int]]:
+        """Оглавление zip-архива: имя -> (смещение заголовка, размер сжатых данных, метод)."""
+        key = (info_hash, folder.lower())
+        cd = self._central.get(key)
+        if cd is None:
+            entry = self.archive(info_hash, folder)
+            if entry is None:
+                raise TorrentError(f"в раздаче нет архива {folder}")
+            raw = TorrentFile(self, info_hash, entry, local_only=False, peek=True)
+            with zipfile.ZipFile(io.BufferedReader(raw, buffer_size=16 * 1024)) as zf:
+                cd = {i.filename.lower(): (i.header_offset, i.compress_size, i.compress_type)
+                      for i in zf.infolist()}
+            self._central[key] = cd
+        return cd
+
+    def describe(self, info_hash: str, folder: str, inner: str) -> dict:
+        """Описание книги из раздачи: ~16–32 КБ трафика вместо куска 4–16 МБ."""
+        entry = self.archive(info_hash, folder)
+        if entry is None:
+            raise TorrentError(f"в раздаче нет архива {folder}")
+        info = self._central_dir(info_hash, folder).get(inner.lower())
+        if info is None:
+            raise KeyError(inner)
+        offset, csize, method = info
+        head = self.peek_range(info_hash, entry, offset, 30)
+        if head[:4] != b"PK\x03\x04":
+            raise TorrentError("неверный заголовок файла в архиве")
+        name_len, extra_len = struct.unpack("<HH", head[26:30])
+        pos = offset + 30 + name_len + extra_len
+        end = pos + csize
+        out = b""
+        dec = zlib.decompressobj(-15) if method == zipfile.ZIP_DEFLATED else None
+        if method not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+            raise TorrentError("неподдерживаемое сжатие в архиве")
+        while pos < end and b"</description>" not in out and len(out) < 1_000_000:
+            n = min(16 * 1024 - (entry.offset + pos) % (16 * 1024), end - pos)   # до границы блока
+            chunk = self.peek_range(info_hash, entry, pos, n)
+            pos += n
+            out += dec.decompress(chunk) if dec else chunk
+        return fb2.description_from_head(out)
+
+    def book_description(self, book: dict, info_hash: str) -> dict:
+        """Сохранённое описание или загрузка блоками (с сохранением в базу)."""
+        saved = self.lib.get_description(book)
+        if saved is not None:
+            return saved
+        try:
+            data = self.describe(info_hash, book["folder"], f"{book['file']}.{book['ext']}")
+        except (ValueError, KeyError, SyntaxError, zlib.error) as exc:   # в книге нет описания / битый файл
+            data = {"annotation": "", "missing": str(exc) or type(exc).__name__}
+        self.lib.save_description(book, data)
+        return data
+
+    def _describe_many(self, books: list[dict], info_hash: str, cancel: threading.Event | None = None,
+                       on_done=None, workers: int = 6) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(book):
+            if cancel and cancel.is_set():
+                return
+            try:
+                self.book_description(book, info_hash)
+                ok = True
+            except Exception:  # noqa: BLE001 — сеть: попробуем в другой раз
+                ok = False
+            if on_done:
+                on_done(ok)
+
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(one, books))
+
+    def prefetch(self, book_ids: list[int]) -> None:
+        """Фоновая подгрузка описаний для книг, которые сейчас на экране."""
+        books = []
+        for bid in book_ids[:60]:
+            book = self.lib.book(int(bid))
+            if not book or book["ext"] != "fb2" or self.lib.get_description(book) is not None:
+                continue
+            coll = self.lib.collection(book["collection_id"])
+            if coll and coll.get("torrent_hash"):
+                books.append((book, coll["torrent_hash"]))
+        with self._lock:
+            pending = self.__dict__.setdefault("_prefetching", set())
+            books = [(b, h) for b, h in books if b["id"] not in pending]
+            pending.update(b["id"] for b, _ in books)
+        if not books:
+            return
+
+        def run():
+            try:
+                for h in {h for _, h in books}:
+                    self._describe_many([b for b, hh in books if hh == h], h, workers=4)
+            finally:
+                with self._lock:
+                    pending.difference_update(b["id"] for b, _ in books)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def describe_all(self, coll_id: int) -> None:
+        """Скачать описания всех книг коллекции (в фоне, можно остановить)."""
+        coll = self.lib.collection(coll_id)
+        if not coll or not coll.get("torrent_hash"):
+            raise ValueError("это не торрент-коллекция")
+        with self._lock:
+            job = self.describe_jobs.get(coll_id)
+            if job and job["running"]:
+                return
+            s = self.session(coll["torrent_hash"])
+            job = {"running": True, "cancel": threading.Event(), "ok": 0, "failed": 0,
+                   "started": time.time(), "traffic0": s.bytes_down, "error": ""}
+            self.describe_jobs[coll_id] = job
+
+        def done(ok):
+            with self._lock:
+                job["ok" if ok else "failed"] += 1
+
+        def run():
+            try:
+                while not job["cancel"].is_set():
+                    batch = self.lib.books_without_description(coll_id, 300)
+                    if not batch:
+                        break
+                    failed_before = job["failed"]
+                    self._describe_many(batch, coll["torrent_hash"], job["cancel"], done)
+                    if job["failed"] - failed_before == len(batch):
+                        job["error"] = "раздающие не отвечают — попробуйте позже"
+                        break
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                job["error"] = str(exc)
+            finally:
+                job["running"] = False
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def describe_stop(self, coll_id: int) -> None:
+        job = self.describe_jobs.get(coll_id)
+        if job:
+            job["cancel"].set()
+
+    def describe_status(self, coll_id: int) -> dict:
+        st = self.lib.description_stats(coll_id)
+        coll = self.lib.collection(coll_id)
+        job = self.describe_jobs.get(coll_id)
+        st["running"] = bool(job and job["running"])
+        st["error"] = job["error"] if job else ""
+        remaining = st["total"] - st["done"]
+        st["estimate_traffic"] = remaining * DESCRIBE_TRAFFIC
+        st["estimate_disk"] = remaining * (st["bytes"] // st["done"] if st["done"] else DESCRIBE_DISK)
+        if job and coll and coll.get("torrent_hash") in self.sessions:
+            s = self.sessions[coll["torrent_hash"]]
+            st["traffic"] = s.bytes_down - job["traffic0"]
+            elapsed = max(1.0, time.time() - job["started"])
+            st["per_second"] = job["ok"] / elapsed
+        return st
 
     def open_zip(self, info_hash: str, folder: str, local_only: bool = False) -> zipfile.ZipFile:
         entry = self.archive(info_hash, folder)

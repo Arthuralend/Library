@@ -93,6 +93,18 @@ def description(data: bytes) -> dict:
     return result
 
 
+def description_from_head(head: bytes) -> dict:
+    """Описание по началу файла (до </description>) — без текста книги и обложки."""
+    end = head.find(b"</description>")
+    if end < 0:
+        raise ValueError("в начале файла нет описания книги")
+    m = re.search(rb"<(?:\w+:)?FictionBook\b", head)
+    close = b"</" + (m.group(0)[1:].split(b"FictionBook")[0] if m else b"") + b"FictionBook>"
+    info = description(head[:end + len(b"</description>")] + close)
+    info.pop("cover", None)
+    return info
+
+
 def cover_bytes(data: bytes) -> tuple[str, bytes] | None:
     info = description(data)
     cover = info.get("cover")

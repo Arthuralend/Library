@@ -42,23 +42,42 @@ class TorrentError(Exception):
 
 
 class PieceJob:
+    """Загрузка куска: целиком (с проверкой SHA1) и/или отдельных блоков по 16 КБ.
+
+    Отдельные блоки нужны, например, чтобы прочитать описание книги, не скачивая кусок
+    на 4–16 МБ. Такие данные проверить по SHA1 нельзя — они используются только для показа.
+    """
+
     def __init__(self, index: int, size: int, digest: bytes, loop):
         self.index = index
         self.size = size
         self.digest = digest
         self.offsets = list(range(0, size, BLOCK))
-        self.buf = bytearray(size)
-        self.received: set[int] = set()
+        self.blocks: dict[int, bytes] = {}
         self.requested: dict[int, dict["Peer", float]] = {}
         self.future: asyncio.Future = loop.create_future()
-        self.waiters = 1
+        self.full = False             # нужен ли кусок целиком
+        self.waiters = 0
+        self.partials: list[tuple[set[int], asyncio.Future]] = []
         self.failures = 0
+
+    @property
+    def received(self):
+        return self.blocks.keys()
+
+    def needed(self):
+        if self.full:
+            return self.offsets
+        want: set[int] = set()
+        for offsets, _ in self.partials:
+            want |= offsets
+        return sorted(want)
 
     def block_len(self, offset: int) -> int:
         return min(BLOCK, self.size - offset)
 
     def reset(self):
-        self.received.clear()
+        self.blocks.clear()
         self.requested.clear()
 
 
@@ -364,8 +383,8 @@ class TorrentSession:
             for job in self.jobs.values():
                 if not peer.has(job.index):
                     continue
-                for off in job.offsets:
-                    if off not in job.received and off not in job.requested:
+                for off in job.needed():
+                    if off not in job.blocks and off not in job.requested:
                         picked = (job, off)
                         break
                 if picked:
@@ -391,19 +410,34 @@ class TorrentSession:
         job = self.jobs.get(index)
         self.bytes_down += len(data)
         self._rate.append((time.time(), len(data)))
-        if job and begin not in job.received and begin % BLOCK == 0 and len(data) == job.block_len(begin):
-            job.buf[begin:begin + len(data)] = data
-            job.received.add(begin)
+        if job and begin not in job.blocks and begin % BLOCK == 0 and len(data) == job.block_len(begin):
+            job.blocks[begin] = data
             for other in job.requested.pop(begin, {}):
                 if other is not peer:
                     other.outstanding.pop((index, begin), None)
                     other.send(CANCEL, struct.pack(">III", index, begin, len(data)))
-            if len(job.received) == len(job.offsets):
+            for want, fut in list(job.partials):
+                if want <= job.blocks.keys():
+                    job.partials.remove((want, fut))
+                    if not fut.done():
+                        fut.set_result({o: job.blocks[o] for o in want})
+            if job.full and len(job.blocks) == len(job.offsets):
                 self._complete(job)
+            elif not job.full and not job.partials:
+                self._drop_job(job)
         self.pump(peer)
 
+    def _drop_job(self, job: PieceJob) -> None:
+        if self.jobs.get(job.index) is job:
+            del self.jobs[job.index]
+        for peer in self.peers.values():
+            for off in list(job.requested):
+                if (job.index, off) in peer.outstanding:
+                    peer.outstanding.pop((job.index, off), None)
+                    peer.send(CANCEL, struct.pack(">III", job.index, off, job.block_len(off)))
+
     def _complete(self, job: PieceJob) -> None:
-        data = bytes(job.buf)
+        data = b"".join(job.blocks[o] for o in job.offsets)
         if hashlib.sha1(data).digest() != job.digest:
             job.failures += 1
             job.reset()
@@ -506,19 +540,59 @@ class TorrentSession:
         if job is None:
             job = PieceJob(index, meta.piece_size(index), digest, self.loop)
             self.jobs[index] = job
-        else:
-            job.waiters += 1
-        for peer in list(self.peers.values()):
-            if peer.has(index):
-                peer.interested()
-                self.pump(peer)
+        job.full = True
+        job.waiters += 1
+        self._kick(index)
         try:
             return await asyncio.wait_for(asyncio.shield(job.future), timeout)
         except asyncio.TimeoutError:
             job.waiters -= 1
             if job.waiters <= 0 and self.jobs.get(index) is job:
-                del self.jobs[index]
+                job.full = False
+                if not job.partials:
+                    self._drop_job(job)
             raise TorrentError(self.explain()) from None
+
+    def _kick(self, index: int) -> None:
+        for peer in list(self.peers.values()):
+            if peer.has(index):
+                peer.interested()
+                self.pump(peer)
+
+    async def fetch_blocks(self, index: int, begin: int, length: int, timeout: float) -> bytes:
+        """Байты [begin, begin+length) куска index — без загрузки всего куска.
+
+        Если кусок уже скачан, берётся из кэша (проверенные данные); иначе запрашиваются
+        только нужные блоки по 16 КБ (непроверенные данные — только для показа).
+        """
+        self.start()
+        meta = self.meta
+        data = self.store.get(meta.piece_hashes[index])
+        if data is not None:
+            return data[begin:begin + length]
+        size = meta.piece_size(index)
+        want = set(range(begin - begin % BLOCK, min(begin + length, size), BLOCK))
+        job = self.jobs.get(index)
+        if job is None:
+            job = PieceJob(index, size, meta.piece_hashes[index], self.loop)
+            self.jobs[index] = job
+        if want <= job.blocks.keys():
+            blocks = {o: job.blocks[o] for o in want}
+        else:
+            fut = self.loop.create_future()
+            job.partials.append((want, fut))
+            self._kick(index)
+            try:
+                blocks = await asyncio.wait_for(asyncio.shield(fut), timeout)
+            except asyncio.TimeoutError:
+                if (want, fut) in job.partials:
+                    job.partials.remove((want, fut))
+                if not job.full and not job.partials:
+                    self._drop_job(job)
+                raise TorrentError(self.explain()) from None
+        raw = b"".join(blocks[o] for o in sorted(blocks))
+        first = min(blocks)
+        return raw[begin - first:begin - first + length]
 
     def explain(self) -> str:
         connected = sum(1 for p in self.peers.values() if p.connected)
