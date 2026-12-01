@@ -32,10 +32,14 @@ cd "$ROOT"
   "$HERE/run_homelib.py"
 
 PLIST="$DIST/HomeLib.app/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$PLIST"
+plist_set() {  # plist_set ключ тип значение — задать или добавить
+  /usr/libexec/PlistBuddy -c "Set :$1 $3" "$PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$PLIST"
+}
+plist_set LSUIElement bool true
+plist_set CFBundleShortVersionString string "$VERSION"
+plist_set CFBundleVersion string "$VERSION"
+plist_set CFBundleDisplayName string HomeLib
 # После правки Info.plist подпись нужно обновить (ad-hoc, без сертификата разработчика).
 codesign --force --deep --sign - "$DIST/HomeLib.app"
 
