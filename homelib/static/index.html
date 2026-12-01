@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HomeLib</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">📚 HomeLib</div>
+  <select id="collection" title="Коллекция"></select>
+  <button id="btn-collections" class="ghost" title="Управление коллекциями">⚙ Коллекции</button>
+  <nav class="tabs" id="tabs">
+    <button data-tab="authors" class="active">Авторы</button>
+    <button data-tab="series">Серии</button>
+    <button data-tab="genres">Жанры</button>
+    <button data-tab="search">Поиск</button>
+    <button data-tab="favorites">Избранное</button>
+  </nav>
+  <form id="quick-search" class="quick">
+    <input type="search" id="quick-q" placeholder="Быстрый поиск: автор, название, серия…">
+  </form>
+</header>
+
+<main class="layout">
+  <aside class="side" id="side">
+    <div id="letters" class="letters"></div>
+    <input type="search" id="side-filter" class="side-filter" placeholder="Фильтр…">
+    <div id="side-list" class="side-list"></div>
+    <form id="search-form" class="search-form" hidden>
+      <label>Название <input name="title"></label>
+      <label>Автор <input name="author_name"></label>
+      <label>Слова (название/автор/серия) <input name="q"></label>
+      <label>Жанр <select name="genre"><option value="">— любой —</option></select></label>
+      <label>Язык <select name="lang"><option value="">— любой —</option></select></label>
+      <button type="submit">Найти</button>
+    </form>
+  </aside>
+
+  <section class="center">
+    <div class="list-head">
+      <h2 id="list-title">Выберите автора</h2>
+      <div class="list-tools">
+        <label class="chk"><input type="checkbox" id="show-deleted"> удалённые</label>
+        <select id="lang-filter" title="Язык"><option value="">все языки</option></select>
+        <select id="sort" title="Сортировка">
+          <option value="">по умолчанию</option>
+          <option value="title">по названию</option>
+          <option value="authors">по автору</option>
+          <option value="date">по дате</option>
+          <option value="rating">по рейтингу</option>
+          <option value="size">по размеру</option>
+        </select>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table id="books">
+        <thead><tr>
+          <th class="c-fav"></th><th>Название</th><th>Автор</th><th>Серия</th><th class="c-num">№</th>
+          <th>Жанр</th><th class="c-num">Размер</th><th>Язык</th><th>Дата</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="empty" class="empty"></div>
+      <button id="more" class="more" hidden>Показать ещё</button>
+    </div>
+  </section>
+
+  <aside class="details" id="details">
+    <div class="placeholder">Выберите книгу, чтобы увидеть описание</div>
+  </aside>
+</main>
+
+<dialog id="dlg-collections">
+  <form method="dialog" class="dlg-close"><button aria-label="Закрыть">✕</button></form>
+  <h2>Коллекции</h2>
+  <div id="coll-list"></div>
+  <h3>Добавить коллекцию из INPX</h3>
+  <form id="import-form" class="import-form">
+    <label>Путь к файлу .inpx на этом компьютере
+      <input name="inpx" required placeholder="D:\Books\flibusta_fb2_local.inpx"></label>
+    <label>Папка с zip-архивами книг (если не рядом с INPX)
+      <input name="lib_dir" placeholder="необязательно"></label>
+    <button type="submit">Импортировать</button>
+  </form>
+  <div id="import-status" class="import-status"></div>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+  :root { --bg: #fbf8f1; --text: #222; --muted: #777; --accent: #2f6fdd; --size: 19px; --width: 42em; }
+  :root[data-theme="dark"] { --bg: #1b1c1f; --text: #d9d9dc; --muted: #8b8c92; --accent: #7ea6ff; }
+  :root[data-theme="sepia"] { --bg: #f1e7d0; --text: #4a3b28; --muted: #8a7558; --accent: #8a5a1c; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: var(--size)/1.6 Georgia, "PT Serif", "Times New Roman", serif; }
+  .bar { position: sticky; top: 0; display: flex; gap: 6px; align-items: center; justify-content: flex-end;
+         padding: 6px 12px; background: var(--bg); border-bottom: 1px solid rgba(127,127,127,.25);
+         font: 14px system-ui, sans-serif; z-index: 2; }
+  .bar .t { margin-right: auto; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar button { font: inherit; background: transparent; color: var(--text); border: 1px solid rgba(127,127,127,.4);
+                border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+  .progress { position: fixed; top: 0; left: 0; height: 3px; background: var(--accent); z-index: 3; }
+  main { max-width: var(--width); margin: 0 auto; padding: 24px 20px 80px; }
+  header.book { text-align: center; margin: 20px 0 40px; }
+  header.book h1 { margin: 0 0 6px; font-size: 1.6em; }
+  header.book .authors { color: var(--muted); }
+  p { margin: 0; text-indent: 1.5em; text-align: justify; hyphens: auto; }
+  .title { text-align: center; margin: 1.6em 0 .8em; text-indent: 0; }
+  .title p { text-indent: 0; text-align: center; }
+  .subtitle { text-align: center; font-size: 1em; margin: 1em 0; }
+  .subtitle p { text-indent: 0; text-align: center; }
+  blockquote { margin: 1em 0 1em 30%; font-style: italic; }
+  blockquote p { text-indent: 0; }
+  .text-author { text-align: right; font-style: italic; font-weight: 600; }
+  .poem { margin: 1em 0 1em 2em; }
+  .stanza { margin-bottom: .8em; }
+  .v { text-indent: 0; }
+  img { display: block; max-width: 100%; margin: 1em auto; }
+  a { color: var(--accent); }
+  a.note { font-size: .75em; vertical-align: super; text-decoration: none; }
+  .notes { border-top: 1px solid rgba(127,127,127,.3); margin-top: 3em; padding-top: 1em; font-size: .9em; }
+  table { border-collapse: collapse; margin: 1em auto; }
+  td, th { border: 1px solid rgba(127,127,127,.4); padding: 4px 8px; }
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<div class="bar">
+  <span class="t">{{AUTHORS}} — {{TITLE}}</span>
+  <button id="smaller" title="Мельче">A−</button>
+  <button id="bigger" title="Крупнее">A+</button>
+  <button id="theme" title="Тема">◐</button>
+  <a href="/api/books/{{BOOK_ID}}/download"><button>⬇</button></a>
+</div>
+<main>
+  <header class="book"><h1>{{TITLE}}</h1><div class="authors">{{AUTHORS}}</div></header>
+  {{BODY}}
+</main>
+<script>
+(function () {
+  const root = document.documentElement;
+  const key = "homelib-pos-{{BOOK_ID}}";
+  const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const set = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  let size = Number(get("homelib-size")) || 19;
+  const themes = ["light", "sepia", "dark"];
+  let theme = get("homelib-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const apply = () => { root.style.setProperty("--size", size + "px"); root.dataset.theme = theme; };
+  apply();
+  document.getElementById("smaller").onclick = () => { size = Math.max(12, size - 1); set("homelib-size", size); apply(); };
+  document.getElementById("bigger").onclick = () => { size = Math.min(32, size + 1); set("homelib-size", size); apply(); };
+  document.getElementById("theme").onclick = () => { theme = themes[(themes.indexOf(theme) + 1) % themes.length]; set("homelib-theme", theme); apply(); };
+  const bar = document.getElementById("progress");
+  const ratio = () => scrollY / Math.max(1, document.body.scrollHeight - innerHeight);
+  let t;
+  addEventListener("scroll", () => {
+    bar.style.width = (ratio() * 100).toFixed(2) + "%";
+    clearTimeout(t); t = setTimeout(() => set(key, ratio().toFixed(5)), 300);
+  });
+  const saved = Number(get(key));
+  if (saved > 0) addEventListener("load", () => scrollTo(0, saved * (document.body.scrollHeight - innerHeight)));
+})();
+</script>
+</body>
+</html>
