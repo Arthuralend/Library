@@ -15,8 +15,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, quote, urlsplit
 
-from . import fb2, opds
-from .bt import TorrentError
+from . import epub, fb2, opds
 from .db import Library
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -57,8 +56,6 @@ def pick_path(kind: str) -> str:
         return ""
     if kind == "folder":
         script = 'POSIX path of (choose folder with prompt "Папка с zip-архивами книг")'
-    elif kind == "torrent":
-        script = 'POSIX path of (choose file with prompt "Выберите .torrent файл библиотеки")'
     else:
         script = 'POSIX path of (choose file with prompt "Выберите файл INPX")'
     try:
@@ -74,8 +71,12 @@ class BookNotFound(Exception):
 
 
 def book_payload(lib: Library, book: dict, fmt: str = "") -> tuple[bytes, str, str]:
-    """(данные, имя файла, MIME) для скачивания книги как есть или в zip."""
+    """(данные, имя файла, MIME) для скачивания: как есть, в zip или в EPUB (из FB2)."""
     data = read_book(lib, book)
+    if fmt == "epub":
+        if book["ext"] != "fb2":
+            raise ValueError("в EPUB конвертируются только книги FB2")
+        return epub.convert(data, book), f"{book_filename(book)}.epub", "application/epub+zip"
     inner_name = f"{book_filename(book)}.{book['ext']}"
     if fmt == "zip":
         buf = io.BytesIO()
@@ -111,22 +112,10 @@ def archive_has(archive: str, inner: str) -> bool:
     return inner.lower() in cached[1]
 
 
-def torrent_of(lib: Library, book: dict) -> str | None:
-    """info_hash раздачи, если книга из торрент-коллекции."""
-    coll = lib.collection(book["collection_id"])
-    return coll.get("torrent_hash") if coll else None
-
-
 def read_book(lib: Library, book: dict) -> bytes:
-    th = torrent_of(lib, book)
-    if th:
-        manager = getattr(lib, "torrents", None)
-        if manager is None:
-            raise BookNotFound("Торрент-режим не запущен")
-        try:
-            return manager.read_book(th, book["folder"], f"{book['file']}.{book['ext']}")
-        except KeyError:
-            raise BookNotFound(f"Файл {book['file']}.{book['ext']} не найден в {book['folder']}") from None
+    if lib.collection(book["collection_id"])["lib_dir"].startswith("torrent:"):
+        raise BookNotFound("Эта коллекция была добавлена из торрента, а торрент-режим удалён. "
+                           "Удалите её и импортируйте INPX из папки с архивами.")
     archive, inner = lib.book_path(book)
     if not os.path.isfile(archive):
         raise BookNotFound(f"Не найден архив {archive}")
@@ -215,8 +204,6 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                 return self._static(path)
             except BookNotFound as exc:
                 self._error(404, str(exc))
-            except TorrentError as exc:
-                self._error(503, f"Не удалось получить книгу из торрента: {exc}")
             except (ValueError, KeyError) as exc:
                 self._error(400, f"Неверный запрос: {exc}")
             except (BrokenPipeError, ConnectionResetError):
@@ -246,24 +233,6 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                     return self._start_import(self._body())
             if parts == ["import-status"]:
                 return self._json(state.snapshot())
-            manager = getattr(lib, "torrents", None)
-            if parts == ["torrents"] and manager:
-                if method == "GET":
-                    return self._json(manager.status())
-                if method == "POST":
-                    source = (self._body().get("source") or "").strip()
-                    if not source:
-                        return self._error(400, "Укажите .torrent файл или magnet-ссылку")
-                    try:
-                        return self._json({"info_hash": manager.add(source)})
-                    except (OSError, ValueError) as exc:
-                        return self._error(400, f"Не удалось добавить торрент: {exc}")
-            if len(parts) == 2 and parts[0] == "torrents" and method == "DELETE" and manager:
-                manager.remove(parts[1])
-                return self._json({"ok": True})
-            if parts == ["prefetch"] and method == "POST" and manager:
-                manager.prefetch([int(i) for i in self._body().get("ids", [])])
-                return self._json({"ok": True})
             if parts == ["ping"]:
                 return self._json({"app": "homelib", "can_pick": sys.platform == "darwin",
                                    "local": self._is_local(), "desktop": desktop})
@@ -290,12 +259,6 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                     return self._json(lib.series(coll, q.get("letter", ""), q.get("q", ""), limit, offset))
                 if what == "genres":
                     return self._json(lib.genres(coll))
-                if what == "descriptions" and manager:
-                    if method == "POST":
-                        manager.describe_all(coll)
-                    elif method == "DELETE":
-                        manager.describe_stop(coll)
-                    return self._json(manager.describe_status(coll))
                 if what == "languages":
                     return self._json(lib.languages(coll))
                 if what == "books":
@@ -317,7 +280,7 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                 book = self._book(parts[1])
                 action = parts[2] if len(parts) > 2 else ""
                 if action == "" and method == "GET":
-                    return self._book_info(book, q.get("fetch") == "1")
+                    return self._book_info(book)
                 if action == "favorite" and method == "POST":
                     lib.set_favorite(book["id"], bool(self._body().get("value")))
                     return self._json({"ok": True})
@@ -363,45 +326,18 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
             threading.Thread(target=worker, daemon=True).start()
             return self._json({"ok": True})
 
-        def _book_info(self, book: dict, fetch: bool = False):
+        def _book_info(self, book: dict):
             book["file_name"] = book_filename(book) + "." + book["ext"]
             archive, inner = lib.book_path(book)
-            th = torrent_of(lib, book)
-            manager = getattr(lib, "torrents", None)
-            if th:
-                book["torrent"] = True
-                book["archive"] = book["folder"]
-                book["available"] = bool(manager and manager.archive(th, book["folder"]))
-                book["cached"] = bool(book["available"] and manager.is_cached(th, book["folder"], inner))
-                load = book["cached"]
-                if not load and book["ext"] == "fb2" and book["available"]:
-                    # Книга не скачана: описание — из базы или блоками по 16 КБ (без обложки).
-                    desc = lib.get_description(book)
-                    if desc is None and fetch:
-                        try:
-                            desc = manager.book_description(book, th)
-                        except TorrentError as exc:
-                            book["torrent_error"] = str(exc)
-                    if desc is not None:
-                        book.update({k: v for k, v in desc.items() if k != "missing"})
-                        book["preview"] = True
-                    else:
-                        book["need_description"] = True
-            else:
-                book["archive"] = archive
-                book["available"] = archive_has(archive, inner)
-                load = True
-            if book["ext"] == "fb2" and book["available"] and load:
+            book["archive"] = archive
+            book["available"] = archive_has(archive, inner)
+            if book["ext"] == "fb2" and book["available"]:
                 try:
                     meta = fb2.description(read_book(lib, book))
                     book["has_cover"] = bool(meta.pop("cover", None))
                     book.update(meta)
-                    if th:
-                        book["cached"] = True
                 except BookNotFound:
                     book["available"] = False
-                except TorrentError as exc:
-                    book["torrent_error"] = str(exc)
                 except Exception as exc:  # noqa: BLE001 — битый fb2
                     book["parse_error"] = str(exc)
             self._json(book)
@@ -451,8 +387,6 @@ class LocalHTTPServer(ThreadingHTTPServer):
 def create_server(db_path: str, host: str = "127.0.0.1", port: int = 8080,
                   allow_remote_admin: bool = False, desktop: bool = False) -> ThreadingHTTPServer:
     lib = Library(db_path)
-    from .torrents import TorrentManager
-    TorrentManager(lib, os.path.join(os.path.dirname(os.path.abspath(db_path)), "torrents"))
     httpd = LocalHTTPServer((host, port),
                                 make_handler(lib, ImportState(), allow_remote_admin, desktop))
     httpd.lib = lib  # type: ignore[attr-defined]

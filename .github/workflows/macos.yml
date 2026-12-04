@@ -6,6 +6,7 @@ on:
     paths:
       - "homelib/**"
       - "packaging/macos/**"
+      - "tests/**"
       - ".github/workflows/macos.yml"
   workflow_dispatch:
 
@@ -20,14 +21,14 @@ env:
 
 jobs:
   tests:
-    # Полный набор тестов, включая торрент-режим на локальной раздаче (сид — libtorrent).
+    # Все тесты, включая проверку EPUB официальным валидатором EPUBCheck (нужна Java).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "libtorrent==2.1.3"
+      - run: pip install "epubcheck==5.4.0"
       - name: Tests
         run: |
           set -o pipefail

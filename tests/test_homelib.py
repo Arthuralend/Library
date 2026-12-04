@@ -185,6 +185,12 @@ class LibraryTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"<?xml"))
         status, headers, data = self.get(f"/api/books/{bid}/download?fmt=zip")
         self.assertEqual(headers["Content-Type"], "application/zip")
+        status, headers, data = self.get(f"/api/books/{bid}/download?fmt=epub")
+        self.assertEqual(headers["Content-Type"], "application/epub+zip")
+        self.assertIn(".epub", headers["Content-Disposition"])
+        with zipfile.ZipFile(__import__("io").BytesIO(data)) as z:
+            self.assertEqual(z.read("mimetype"), b"application/epub+zip")
+            self.assertIn("Война и мир", z.read("OEBPS/content.opf").decode())
         status, _, page = self.get(f"/api/books/{bid}/read")
         self.assertIn("Глава 1".encode(), page)
         # книга в cp1251
@@ -215,6 +221,8 @@ class LibraryTest(unittest.TestCase):
                      f"/opds/c/{cid}/series?letter=%D0%9C", "/opds/search?q=%D0%BC%D0%B8%D1%80"]:
             root = ET.fromstring(self.get(path)[2])
             self.assertTrue(root.findall("{http://www.w3.org/2005/Atom}entry"), path)
+        feed = self.get(f"/opds/c/{cid}/new")[2].decode()
+        self.assertIn('type="application/epub+zip"', feed)
 
 
 if __name__ == "__main__":

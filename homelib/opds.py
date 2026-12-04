@@ -71,6 +71,8 @@ def _book_entry(book: dict) -> str:
         f' type="{mime}"/>'
     )
     if ext == "fb2":
+        links = (f'<link rel="http://opds-spec.org/acquisition/open-access" href="/api/books/{bid}/download?fmt=epub"'
+                 ' type="application/epub+zip"/>') + links
         links += (f'<link rel="http://opds-spec.org/image" href="/api/books/{bid}/cover" type="image/jpeg"/>'
                   f'<link rel="http://opds-spec.org/image/thumbnail" href="/api/books/{bid}/cover"'
                   ' type="image/jpeg"/>')

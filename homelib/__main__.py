@@ -4,7 +4,6 @@
     python -m homelib import flibusta.inpx        # импортировать коллекцию
     python -m homelib list                        # список коллекций
     python -m homelib search "толстой война"      # поиск из консоли
-    python -m homelib torrent add library.torrent # библиотека из торрента (книги по требованию)
 """
 from __future__ import annotations
 
@@ -47,13 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("remove", help="удалить коллекцию из базы")
     p.add_argument("id", type=int)
 
-    p = sub.add_parser("torrent", help="библиотеки из торрентов (книги по требованию)")
-    tsub = p.add_subparsers(dest="tcmd", required=True)
-    tp = tsub.add_parser("add", help="добавить .torrent или magnet-ссылку и импортировать INPX")
-    tp.add_argument("source")
-    tsub.add_parser("list", help="список торрентов")
-    tp = tsub.add_parser("remove", help="удалить торрент и его коллекцию")
-    tp.add_argument("info_hash")
+    p = sub.add_parser("convert", help="сконвертировать FB2 в EPUB")
+    p.add_argument("source", help="файл .fb2 (или .fb2.zip) либо номер книги в библиотеке (--book)")
+    p.add_argument("-o", "--output", help="куда сохранить .epub (по умолчанию — рядом)")
+    p.add_argument("--book", action="store_true", help="source — id книги в библиотеке")
 
     p = sub.add_parser("search", help="поиск книг")
     p.add_argument("query")
@@ -85,31 +81,6 @@ def main(argv: list[str] | None = None) -> int:
         coll = lib.collection(coll_id)
         print(f"\nГотово за {time.time() - start:.1f} с: «{coll['name']}» (id={coll_id}),"
               f" книг: {coll['book_count']}, папка книг: {coll['lib_dir']}")
-    elif cmd == "torrent":
-        from .torrents import TorrentManager
-        tm = TorrentManager(lib, os.path.join(os.path.dirname(os.path.abspath(args.db)), "torrents"))
-        if args.tcmd == "add":
-            h = tm.add(args.source)
-            last = ""
-            while True:
-                st = tm.state.get(h, {})
-                s = tm.sessions.get(h)
-                extra = f" (пиров: {s.stats()['peers']}, известно: {s.stats()['known']})" if s else ""
-                line = (st.get("error") or st.get("message") or "") + extra
-                if line != last:
-                    print("\r" + line.ljust(90), end="", flush=True)
-                    last = line
-                if not st.get("busy"):
-                    break
-                time.sleep(0.5)
-            print()
-            return 1 if st.get("state") == "error" else 0
-        if args.tcmd == "list":
-            for t in tm.status():
-                print(f"{t['info_hash']}  {t['name']}  — {', '.join(t['collections']) or 'нет коллекции'}")
-        elif args.tcmd == "remove":
-            tm.remove(args.info_hash)
-            print("Удалено.")
     elif cmd == "list":
         cols = lib.collections()
         if not cols:
@@ -120,6 +91,31 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "remove":
         lib.delete_collection(args.id)
         print("Удалено.")
+    elif cmd == "convert":
+        from . import epub
+        from .server import book_filename, read_book
+        if args.book:
+            book = lib.book(int(args.source))
+            if not book:
+                print("Книга не найдена")
+                return 1
+            data, fallback = read_book(lib, book), book
+            out = args.output or book_filename(book) + ".epub"
+        else:
+            with open(args.source, "rb") as fh:
+                data = fh.read()
+            if data[:2] == b"PK":   # .fb2.zip
+                import io
+                import zipfile
+                with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                    name = next(n for n in zf.namelist() if n.lower().endswith(".fb2"))
+                    data = zf.read(name)
+            fallback = None
+            base = args.source[:-4] if args.source.lower().endswith(".zip") else args.source
+            out = args.output or os.path.splitext(base)[0] + ".epub"
+        with open(out, "wb") as fh:
+            fh.write(epub.convert(data, fallback))
+        print(f"Готово: {out}")
     elif cmd == "search":
         cols = lib.collections()
         if not cols:

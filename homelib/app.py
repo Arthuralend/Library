@@ -87,9 +87,6 @@ class DesktopApi:
         import webview
         if kind == "folder":
             res = self._window().create_file_dialog(webview.FileDialog.FOLDER)
-        elif kind == "torrent":
-            res = self._window().create_file_dialog(
-                webview.FileDialog.OPEN, file_types=("Торрент (*.torrent)", "Все файлы (*.*)"))
         else:
             res = self._window().create_file_dialog(
                 webview.FileDialog.OPEN, file_types=("Индекс библиотеки (*.inpx)", "Все файлы (*.*)"))

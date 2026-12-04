@@ -47,7 +47,8 @@
   <button id="smaller" title="Мельче">A−</button>
   <button id="bigger" title="Крупнее">A+</button>
   <button id="theme" title="Тема">◐</button>
-  <a href="/api/books/{{BOOK_ID}}/download"><button>⬇</button></a>
+  <a href="/api/books/{{BOOK_ID}}/download?fmt=epub" title="Сохранить в EPUB"><button>EPUB</button></a>
+  <a href="/api/books/{{BOOK_ID}}/download" title="Сохранить FB2"><button>FB2</button></a>
 </div>
 <main>
   <header class="book"><h1>{{TITLE}}</h1><div class="authors">{{AUTHORS}}</div></header>
@@ -75,11 +76,12 @@
     clearTimeout(t); t = setTimeout(() => set(key, ratio().toFixed(5)), 300);
   });
   // В окне приложения HomeLib — сохранение через системный диалог.
-  document.querySelector('a[href$="/download"]').addEventListener("click", (e) => {
+  document.querySelectorAll('a[href*="/download"]').forEach((a) => a.addEventListener("click", (e) => {
     if (!window.pywebview || !window.pywebview.api) return;
     e.preventDefault();
-    window.pywebview.api.save_book({{BOOK_ID}}, "");
-  });
+    const fmt = (a.getAttribute("href").match(/fmt=(\w+)/) || [])[1] || "";
+    window.pywebview.api.save_book({{BOOK_ID}}, fmt);
+  }));
   const saved = Number(get(key));
   if (saved > 0) addEventListener("load", () => scrollTo(0, saved * (document.body.scrollHeight - innerHeight)));
 })();

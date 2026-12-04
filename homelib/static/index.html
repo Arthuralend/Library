@@ -78,19 +78,7 @@
   <h2>Коллекции</h2>
   <div id="coll-list"></div>
 
-  <h3>Добавить из торрента <span class="badge">книги по требованию</span></h3>
-  <p class="hint-text">Укажите .torrent или magnet-ссылку на раздачу, где лежат INPX и zip-архивы.
-    Скачается только каталог, а каждая книга — в момент открытия, без загрузки архивов целиком.
-    Новая версия той же раздачи обновит коллекцию.</p>
-  <form id="torrent-form" class="import-form">
-    <label>Файл .torrent или magnet-ссылка
-      <span class="row"><input name="source" required placeholder="magnet:?xt=urn:btih:…  или  /Users/me/Downloads/library.torrent">
-      <button type="button" class="pick" data-pick="torrent" data-target="source" hidden>Выбрать…</button></span></label>
-    <button type="submit">Добавить торрент</button>
-  </form>
-  <div id="torrent-list"></div>
-
-  <h3>Добавить из папки на диске</h3>
+  <h3>Добавить коллекцию из INPX</h3>
   <form id="import-form" class="import-form">
     <label>Путь к файлу .inpx на этом компьютере
       <span class="row"><input name="inpx" required placeholder="/Users/me/Books/flibusta_fb2_local.inpx">

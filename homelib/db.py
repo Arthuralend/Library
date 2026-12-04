@@ -1,7 +1,6 @@
 """Хранилище библиотеки на SQLite: импорт INPX и запросы для интерфейса."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import sqlite3
@@ -77,20 +76,6 @@ CREATE TABLE IF NOT EXISTS book_genres (
     PRIMARY KEY (code, book_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_bg_book ON book_genres(book_id);
-CREATE TABLE IF NOT EXISTS torrents (
-    info_hash TEXT PRIMARY KEY,
-    name      TEXT,
-    torrent   BLOB,          -- .torrent (NULL, пока по magnet не получены метаданные)
-    magnet    TEXT,
-    added_at  REAL
-);
-CREATE TABLE IF NOT EXISTS descriptions (   -- описания книг, полученные из торрента
-    folder     TEXT NOT NULL,
-    file       TEXT NOT NULL,
-    data       TEXT NOT NULL,                -- JSON: аннотация, издательство, ISBN…
-    fetched_at REAL,
-    PRIMARY KEY (folder, file)
-) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS favorites (
     book_id  INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
     added_at REAL
@@ -132,9 +117,6 @@ class Library:
         self._write_lock = threading.Lock()
         conn = self.conn
         conn.executescript(SCHEMA)
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(collections)")}
-        if "torrent_hash" not in cols:
-            conn.execute("ALTER TABLE collections ADD COLUMN torrent_hash TEXT")
         try:
             conn.executescript(FTS_SCHEMA)
             self.has_fts = True
@@ -168,17 +150,14 @@ class Library:
         inpx_path: str,
         lib_dir: str | None = None,
         progress: Callable[[int], None] | None = None,
-        torrent_hash: str | None = None,
         replace: list[int] | None = None,
     ) -> int:
         """Импортирует INPX. Повторный импорт того же файла заменяет коллекцию
         (как и коллекции из replace). Избранное переносится в новую версию.
-
-        Для коллекции из торрента lib_dir = "torrent:<info_hash>". Возвращает id коллекции.
+ Возвращает id коллекции.
         """
         inpx_path = os.path.abspath(inpx_path)
-        if not (lib_dir or "").startswith("torrent:"):
-            lib_dir = os.path.abspath(lib_dir or os.path.dirname(inpx_path))
+        lib_dir = os.path.abspath(lib_dir or os.path.dirname(inpx_path))
         with self._write_lock, InpxFile(inpx_path) as inpx:
             conn = self.conn
             old_ids = {r["id"] for r in conn.execute(
@@ -192,10 +171,9 @@ class Library:
                 self._delete_collection(old_id)
             info = inpx.info
             cur = conn.execute(
-                "INSERT INTO collections(name, inpx_path, lib_dir, description, version, imported_at,"
-                " torrent_hash) VALUES (?,?,?,?,?,?,?)",
-                (info.name, inpx_path, lib_dir, info.description, info.version, time.time(),
-                 torrent_hash),
+                "INSERT INTO collections(name, inpx_path, lib_dir, description, version, imported_at)"
+                " VALUES (?,?,?,?,?,?)",
+                (info.name, inpx_path, lib_dir, info.description, info.version, time.time()),
             )
             coll_id = cur.lastrowid
             author_ids: dict[str, int] = {}
@@ -440,40 +418,6 @@ class Library:
             else:
                 self.conn.execute("DELETE FROM favorites WHERE book_id = ?", (book_id,))
             self.conn.commit()
-
-    # ---------------------------------------------------- сохранённые описания
-    def get_description(self, book: dict) -> dict | None:
-        row = self.conn.execute("SELECT data FROM descriptions WHERE folder = ? AND file = ?",
-                                (book["folder"], book["file"])).fetchone()
-        return json.loads(row["data"]) if row else None
-
-    def save_description(self, book: dict, data: dict) -> None:
-        with self._write_lock:
-            self.conn.execute("INSERT OR REPLACE INTO descriptions VALUES (?,?,?,?)",
-                              (book["folder"], book["file"], json.dumps(data, ensure_ascii=False),
-                               time.time()))
-            self.conn.commit()
-
-    def books_without_description(self, coll_id: int, limit: int = 1000) -> list[dict]:
-        return self._all(
-            "SELECT id, folder, file, ext FROM books b WHERE collection_id = ? AND deleted = 0 AND ext = 'fb2'"
-            " AND NOT EXISTS (SELECT 1 FROM descriptions d WHERE d.folder = b.folder AND d.file = b.file)"
-            " ORDER BY folder, CAST(file AS INTEGER), file LIMIT ?", (coll_id, limit))
-
-    def description_stats(self, coll_id: int) -> dict:
-        total = self.conn.execute(
-            "SELECT count(*) FROM books WHERE collection_id = ? AND deleted = 0 AND ext = 'fb2'",
-            (coll_id,)).fetchone()[0]
-        done = self.conn.execute(
-            "SELECT count(*) FROM books b JOIN descriptions d ON d.folder = b.folder AND d.file = b.file"
-            " WHERE b.collection_id = ? AND b.deleted = 0 AND b.ext = 'fb2'", (coll_id,)).fetchone()[0]
-        size = self.conn.execute(
-            "SELECT coalesce(sum(length(d.data)), 0) FROM books b JOIN descriptions d"
-            " ON d.folder = b.folder AND d.file = b.file WHERE b.collection_id = ?", (coll_id,)).fetchone()[0]
-        return {"total": total, "done": done, "bytes": size}
-
-    def torrent_collections(self, info_hash: str) -> list[dict]:
-        return self._all("SELECT * FROM collections WHERE torrent_hash = ?", (info_hash,))
 
     def book_path(self, book: dict) -> tuple[str, str]:
         """(путь к zip-архиву, имя файла внутри архива)."""

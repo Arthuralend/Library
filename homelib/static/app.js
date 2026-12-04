@@ -61,8 +61,8 @@ async function loadCollections(selectId) {
 function renderCollectionList(list) {
   $("#coll-list").innerHTML = list.length
     ? list.map((c) => `<div class="coll"><div><b>${esc(c.name)}</b> — ${c.book_count} книг${c.version ? `, версия ${esc(c.version)}` : ""}
-        ${c.torrent_hash ? `<small>📡 Из торрента — книги загружаются по требованию</small>
-            <div class="desc-status" data-desc="${c.id}"></div>`
+        ${c.lib_dir.startsWith("torrent:")
+          ? `<small class="warn">Добавлена из торрента — этот режим удалён. Удалите коллекцию и импортируйте INPX из папки.</small>`
           : `<small>INPX: ${esc(c.inpx_path)}</small><small>Книги: ${esc(c.lib_dir)}</small>`}</div>
         <button data-del="${c.id}">Удалить</button></div>`).join("")
     : `<p class="hint">Нет импортированных коллекций.</p>`;
@@ -194,33 +194,17 @@ async function loadBooks(params, title, append = false) {
   $("#more").textContent = `Показать ещё (${state.offset} из ${res.total})`;
   $("#empty").textContent = res.total ? "" : "Книг не найдено";
   if (!append) $("#list-title").textContent = `${title} — ${res.total}`;
-  // Торрент-коллекция: заранее подгружаем описания книг из списка (по 16–32 КБ на книгу).
-  const coll = (state.collections || []).find((c) => c.id === state.coll);
-  if (coll && coll.torrent_hash && res.items.length) {
-    api("/api/prefetch", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: res.items.slice(0, 60).map((b) => b.id) }) }).catch(() => {});
-  }
 }
 
-function torrentNote(b) {
-  if (!b.available) return `<div class="warn">В раздаче нет архива ${esc(b.archive)}</div>`;
-  if (b.torrent_error) return `<div class="warn">Не удалось загрузить из торрента: ${esc(b.torrent_error)}</div>
-    <button data-fetch="${b.id}">↻ Попробовать ещё раз</button>`;
-  if (b.cached) return `<div class="torrent-note ok">📡 Из торрента · уже скачана, откроется сразу</div>`;
-  return `<div class="torrent-note">📡 Из торрента · ещё не скачана. Книга загрузится при открытии
-    (только нужная часть архива)${b.preview ? ", обложка появится после этого" : ""}.</div>`;
-}
-
-async function showBook(id, fetch = false) {
+async function showBook(id) {
   state.selectedBook = id;
   $$("#books tbody tr").forEach((tr) => tr.classList.toggle("selected", Number(tr.dataset.id) === id));
   const box = $("#details");
-  box.innerHTML = `<div class="placeholder">${fetch ? "Загрузка из торрента…" : "Загрузка…"}</div>`;
+  box.innerHTML = `<div class="placeholder">Загрузка…</div>`;
   let b;
-  try { b = await api(`/api/books/${id}${fetch ? "?fetch=1" : ""}`); }
+  try { b = await api(`/api/books/${id}`); }
   catch (e) { box.innerHTML = `<div class="warn">${esc(e.message)}</div>`; return; }
   if (state.selectedBook !== id) return;
-  if (b.need_description && !fetch) setTimeout(() => state.selectedBook === id && showBook(id, true), 0);
   const authors = b.author_list.map((a) => `<a data-author="${a.id}" data-name="${esc(a.name)}">${esc(a.name)}</a>`).join(", ");
   const series = b.series ? `<div class="meta">Серия: <a data-series="${b.series_id}" data-name="${esc(b.series)}">${esc(b.series)}</a>${b.serno ? " #" + b.serno : ""}</div>` : "";
   const pub = [b.publisher, b.city, b.year].filter(Boolean).join(", ");
@@ -234,15 +218,15 @@ async function showBook(id, fetch = false) {
     ${b.translators && b.translators.length ? `<div class="meta">Перевод: ${esc(b.translators.join(", "))}</div>` : ""}
     ${pub ? `<div class="meta">Издание: ${esc(pub)}${b.isbn ? ", ISBN " + esc(b.isbn) : ""}</div>` : ""}
     ${b.deleted ? `<div class="warn">Книга помечена как удалённая из библиотеки</div>` : ""}
-    ${b.torrent ? torrentNote(b) : (b.available ? "" : `<div class="warn">Архив не найден: ${esc(b.archive)}</div>`)}
+    ${b.available ? "" : `<div class="warn">Архив не найден: ${esc(b.archive)}</div>`}
     <div class="actions">
       ${b.ext === "fb2" && b.available ? `<a href="/api/books/${id}/read" target="_blank"><button class="primary">📖 Читать</button></a>` : ""}
       ${b.available ? `<a href="/api/books/${id}/download"><button>⬇ ${esc(b.ext.toUpperCase())}</button></a>
+      ${b.ext === "fb2" ? `<a href="/api/books/${id}/download?fmt=epub" title="Сконвертировать в EPUB"><button>⬇ EPUB</button></a>` : ""}
       <a href="/api/books/${id}/download?fmt=zip"><button>⬇ ZIP</button></a>` : ""}
       <button data-fav="${id}">${b.favorite ? "★ В избранном" : "☆ В избранное"}</button>
     </div>
-    ${b.annotation ? `<div class="annotation">${b.annotation}</div>`
-      : b.need_description && !b.torrent_error ? `<div class="annotation muted">Загружаю описание из торрента…</div>` : ""}
+    ${b.annotation ? `<div class="annotation">${b.annotation}</div>` : ""}
     ${b.parse_error ? `<div class="warn">Не удалось разобрать FB2: ${esc(b.parse_error)}</div>` : ""}`;
 }
 
@@ -341,31 +325,7 @@ function bind() {
   });
 
   // диалог коллекций
-  $("#btn-collections").addEventListener("click", () => { $("#dlg-collections").showModal(); pollTorrents(); });
-  $("#torrent-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const source = new FormData(e.target).get("source");
-    try {
-      await api("/api/torrents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source }) });
-      e.target.reset();
-      toast("Торрент добавлен — загружаю каталог");
-      pollTorrents();
-    } catch (err) { toast(err.message); }
-  });
-  $("#coll-list").addEventListener("click", async (e) => {
-    const start = e.target.closest("[data-desc-start]");
-    const stop = e.target.closest("[data-desc-stop]");
-    if (start) await api(`/api/c/${start.dataset.descStart}/descriptions`, { method: "POST" });
-    if (stop) await api(`/api/c/${stop.dataset.descStop}/descriptions`, { method: "DELETE" });
-    if (start || stop) pollDescriptions();
-  });
-  $("#torrent-list").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-del-torrent]"); if (!b) return;
-    if (!confirm("Удалить торрент и его коллекцию из библиотеки? Скачанные книги останутся в кэше.")) return;
-    await api(`/api/torrents/${b.dataset.delTorrent}`, { method: "DELETE" });
-    pollTorrents();
-    loadCollections();
-  });
+  $("#btn-collections").addEventListener("click", () => $("#dlg-collections").showModal());
   $("#coll-list").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-del]"); if (!b) return;
     if (!confirm("Удалить коллекцию из базы? Файлы книг не будут затронуты.")) return;
@@ -383,59 +343,6 @@ function bind() {
       pollImport();
     } catch (err) { status.textContent = err.message; status.classList.add("error"); }
   });
-}
-
-const fmtBytes = (n) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + " ГБ"
-  : n >= 1048576 ? (n / 1048576).toFixed(1) + " МБ" : Math.round(n / 1024) + " КБ");
-
-let torrentTimer = null;
-let torrentBusy = new Set();
-async function pollTorrents() {
-  clearTimeout(torrentTimer);
-  let list;
-  try { list = await api("/api/torrents"); } catch { return; }
-  $("#torrent-list").innerHTML = list.map((t) => {
-    const stats = [];
-    if (t.peers !== undefined) stats.push(`пиров: ${t.peers}${t.known ? " из " + t.known : ""}`);
-    if (t.rate) stats.push(`${fmtBytes(t.rate)}/с`);
-    if (t.size) stats.push(`раздача ${fmtBytes(t.size)}`);
-    if (t.cached) stats.push(`скачано ${fmtBytes(t.cached)}`);
-    return `<div class="coll torrent ${t.state}"><div>
-        <b>${esc(t.name || t.info_hash)}</b>
-        <small class="${t.error ? "err" : ""}">${esc(t.error ? "Ошибка: " + t.error : t.message || "")}</small>
-        ${stats.length ? `<small>${esc(stats.join(" · "))}</small>` : ""}
-      </div><button data-del-torrent="${t.info_hash}">Удалить</button></div>`;
-  }).join("");
-  const busy = new Set(list.filter((t) => t.busy).map((t) => t.info_hash));
-  const finished = [...torrentBusy].some((h) => !busy.has(h));
-  torrentBusy = busy;
-  if (finished) loadCollections(state.coll);
-  if ($("#dlg-collections").open) pollDescriptions();
-  if ($("#dlg-collections").open || busy.size) torrentTimer = setTimeout(pollTorrents, busy.size ? 1000 : 3000);
-}
-
-async function pollDescriptions() {
-  for (const box of $$(".desc-status[data-desc]")) {
-    let st;
-    try { st = await api(`/api/c/${box.dataset.desc}/descriptions`); } catch { continue; }
-    const left = st.total - st.done;
-    const pct = st.total ? Math.floor((st.done / st.total) * 100) : 0;
-    let html = `<div class="desc-head">Описания книг: <b>${st.done}</b> из ${st.total} (${pct}%) · в базе ${fmtBytes(st.bytes)}</div>
-      <div class="bar"><i style="width:${pct}%"></i></div>`;
-    if (st.running) {
-      const eta = st.per_second > 0 ? Math.ceil(left / st.per_second / 60) : null;
-      html += `<small>Загружается… трафик ${fmtBytes(st.traffic || 0)}${eta ? `, осталось ~${eta < 120 ? eta + " мин" : Math.round(eta / 60) + " ч"}` : ""}</small>
-        <button data-desc-stop="${box.dataset.desc}">Остановить</button>`;
-    } else if (left > 0) {
-      html += `<small>Скачать оставшиеся: примерно ${fmtBytes(st.estimate_traffic)} трафика,
-        ${fmtBytes(st.estimate_disk)} на диске. Обложки и тексты книг не скачиваются.</small>
-        ${st.error ? `<small class="err">${esc(st.error)}</small>` : ""}
-        <button data-desc-start="${box.dataset.desc}">Скачать описания всех книг</button>`;
-    } else {
-      html += `<small>Все описания скачаны.</small>`;
-    }
-    box.innerHTML = html;
-  }
 }
 
 async function pollImport() {
@@ -520,4 +427,3 @@ bind();
 initAppFeatures();
 loadCollections().catch((e) => toast("Ошибка: " + e.message));
 api("/api/import-status").then((s) => { if (s.running) { $("#dlg-collections").showModal(); pollImport(); } });
-pollTorrents();
