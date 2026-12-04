@@ -30,6 +30,8 @@ jobs:
           python-version: "3.12"
       - run: pip install "epubcheck==5.4.0"
       - name: Tests
+        env:
+          HOMELIB_REQUIRE_EPUBCHECK: "1"
         run: |
           set -o pipefail
           python -m unittest discover tests -v 2>&1 | tee build.log

@@ -105,8 +105,12 @@ def epubcheck_cmd():
     try:
         import epubcheck  # noqa: F401
     except ImportError:
-        return None
-    if not shutil.which("java"):
+        available = False
+    else:
+        available = bool(shutil.which("java"))
+    if not available:
+        if os.environ.get("HOMELIB_REQUIRE_EPUBCHECK"):
+            raise RuntimeError("EPUBCheck обязателен (HOMELIB_REQUIRE_EPUBCHECK), но не найден")
         return None
     return [sys.executable, "-m", "epubcheck"]
 
