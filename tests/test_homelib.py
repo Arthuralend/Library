@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 import zipfile
@@ -225,6 +226,92 @@ class LibraryTest(unittest.TestCase):
             self.assertTrue(root.findall("{http://www.w3.org/2005/Atom}entry"), path)
         feed = self.get(f"/opds/c/{cid}/new")[2].decode()
         self.assertIn('type="application/epub+zip"', feed)
+
+
+class NewsTest(unittest.TestCase):
+    """Раздел «Новинки»: книги из новых архивов после обновления коллекции."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.inpx = os.path.join(self.tmp, "lib.inpx")
+        self.lib = Library(os.path.join(self.tmp, "lib.db"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_inpx(self, archives: int):
+        """Архив a содержит книги a01..a03; INPX описывает первые archives архивов."""
+        with zipfile.ZipFile(self.inpx, "w") as z:
+            z.writestr("collection.info", "Новинки\nnews\n0\n")
+            for a in range(1, archives + 1):
+                z.writestr(f"fb2-{a:03d}.inp", "".join(
+                    line(f"Автор{a},Имя,:", "sf:", f"Книга {a}-{b}", "", "", f"{a}0{b}", "100",
+                         f"{a}0{b}", "0", "fb2", "2024-01-01", "ru", "", "") for b in range(1, 4)).encode())
+
+    def test_news_lifecycle(self):
+        self.write_inpx(2)
+        cid = self.lib.import_inpx(self.inpx)
+        self.assertEqual(self.lib.news(cid)["count"], 0, "первый импорт — без новинок")
+
+        fav = self.lib.books(cid, title="Книга 1-1")["items"][0]
+        self.lib.set_favorite(fav["id"], True)
+
+        self.write_inpx(3)                    # добавился архив fb2-003
+        cid = self.lib.import_inpx(self.inpx)
+        news = self.lib.news(cid)
+        self.assertEqual(news["count"], 3)
+        self.assertTrue(news["since"])
+        self.assertEqual([g["code"] for g in news["genres"]], ["sf"])
+        titles = sorted(b["title"] for b in self.lib.books(cid, new=True)["items"])
+        self.assertEqual(titles, ["Книга 3-1", "Книга 3-2", "Книга 3-3"])
+        self.assertTrue(all(b["is_new"] for b in self.lib.books(cid, new=True)["items"]))
+        self.assertEqual(self.lib.books(cid, favorites=True)["total"], 1, "избранное сохраняется")
+
+        # не закрыли раздел — пришло ещё обновление: новинки копятся
+        self.write_inpx(4)
+        cid = self.lib.import_inpx(self.inpx)
+        self.assertEqual(self.lib.news(cid)["count"], 6)
+
+        # обновление без изменений новинок не добавляет и не теряет
+        cid = self.lib.import_inpx(self.inpx)
+        self.assertEqual(self.lib.news(cid)["count"], 6)
+
+        self.lib.dismiss_news(cid)
+        self.assertEqual(self.lib.news(cid), {"count": 0, "since": None, "genres": []})
+        cid = self.lib.import_inpx(self.inpx)
+        self.assertEqual(self.lib.news(cid)["count"], 0, "после закрытия старые новинки не возвращаются")
+
+    def test_news_http(self):
+        self.write_inpx(1)
+        self.lib.import_inpx(self.inpx)
+        self.write_inpx(2)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.lib, ImportState(), False))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def call(path, method="GET"):
+            req = urllib.request.Request(base + path, method=method, data=b"" if method != "GET" else None)
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())
+
+        try:
+            cid = call("/api/collections")[0]["id"]
+            call(f"/api/collections/{cid}/reimport", "POST")      # «↻ Обновить»
+            for _ in range(100):
+                st = call("/api/import-status")
+                if not st["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st["news"], 3, st)
+            self.assertIn("новинок: 3", st["message"])
+            cid = call("/api/collections")[0]["id"]
+            self.assertEqual(call(f"/api/c/{cid}/news")["count"], 3)
+            self.assertEqual(call(f"/api/c/{cid}/books?new=1")["total"], 3)
+            self.assertEqual(call(f"/api/c/{cid}/news", "DELETE")["count"], 0)
+            self.assertEqual(call(f"/api/c/{cid}/books?new=1")["total"], 0)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

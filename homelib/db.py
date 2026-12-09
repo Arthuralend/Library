@@ -91,7 +91,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
 
 BOOK_COLUMNS = """
     b.id, b.collection_id, b.title, b.serno, b.file, b.ext, b.folder, b.size,
-    b.libid, b.deleted, b.date, b.lang, b.rating, b.keywords,
+    b.libid, b.deleted, b.date, b.lang, b.rating, b.keywords, b.is_new,
     b.authors_text AS authors, b.genres_text AS genres,
     s.id AS series_id, s.name AS series,
     (SELECT 1 FROM favorites f WHERE f.book_id = b.id) AS favorite
@@ -117,6 +117,12 @@ class Library:
         self._write_lock = threading.Lock()
         conn = self.conn
         conn.executescript(SCHEMA)
+        # Миграции старых баз: пометка «новинка» у книг и время появления новинок.
+        if "is_new" not in {r["name"] for r in conn.execute("PRAGMA table_info(books)")}:
+            conn.execute("ALTER TABLE books ADD COLUMN is_new INTEGER DEFAULT 0")
+        if "news_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(collections)")}:
+            conn.execute("ALTER TABLE collections ADD COLUMN news_at REAL")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_books_new ON books(collection_id, is_new)")
         try:
             conn.executescript(FTS_SCHEMA)
             self.has_fts = True
@@ -154,7 +160,10 @@ class Library:
     ) -> int:
         """Импортирует INPX. Повторный импорт того же файла заменяет коллекцию
         (как и коллекции из replace). Избранное переносится в новую версию.
- Возвращает id коллекции.
+
+        Новинки: книги, которых не было в прежней версии коллекции (сравнение по архиву и
+        имени файла), помечаются is_new; непросмотренные новинки прежней версии сохраняются.
+        При первом импорте новинок нет. Возвращает id коллекции.
         """
         inpx_path = os.path.abspath(inpx_path)
         lib_dir = os.path.abspath(lib_dir or os.path.dirname(inpx_path))
@@ -164,7 +173,19 @@ class Library:
                 "SELECT id FROM collections WHERE inpx_path = ?", (inpx_path,))}
             old_ids |= set(replace or [])
             kept_favorites: list[tuple] = []
+            old_keys: set[str] = set()       # «архив/файл» книг прежней версии
+            old_new: set[str] = set()        # из них — ещё не просмотренные новинки
+            old_news_at = None
             for old_id in old_ids:
+                for r in conn.execute("SELECT folder, file, is_new FROM books WHERE collection_id = ?",
+                                      (old_id,)):
+                    key = f"{r['folder']}/{r['file']}"
+                    old_keys.add(key)
+                    if r["is_new"]:
+                        old_new.add(key)
+                row = conn.execute("SELECT news_at FROM collections WHERE id = ?", (old_id,)).fetchone()
+                if row and row["news_at"]:
+                    old_news_at = max(old_news_at or 0, row["news_at"])
                 kept_favorites += [tuple(r) for r in conn.execute(
                     "SELECT b.folder, b.file, f.added_at FROM favorites f JOIN books b ON b.id = f.book_id"
                     " WHERE b.collection_id = ?", (old_id,))]
@@ -179,6 +200,8 @@ class Library:
             author_ids: dict[str, int] = {}
             series_ids: dict[str, int] = {}
             count = 0
+            new_count = 0
+            first_import = not old_keys
             book_authors: list[tuple[int, int]] = []
             book_genres: list[tuple[int, str]] = []
             fts_rows: list[tuple] = []
@@ -218,13 +241,16 @@ class Library:
                         ).lastrowid
                         series_ids[rec.series] = sid
                 authors_text = ", ".join(a.full_name for a in rec.authors)
+                key = f"{rec.folder}/{rec.file}"
+                is_new = 0 if first_import or rec.deleted else int(key not in old_keys or key in old_new)
+                new_count += is_new
                 bid = conn.execute(
                     "INSERT INTO books(collection_id,title,sort_key,series_id,serno,file,ext,folder,size,"
-                    "libid,deleted,date,lang,rating,keywords,authors_text,genres_text)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "libid,deleted,date,lang,rating,keywords,authors_text,genres_text,is_new)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (coll_id, rec.title, norm(rec.title), sid, rec.serno, rec.file, rec.ext,
                      rec.folder, rec.size, rec.libid, int(rec.deleted), rec.date, rec.lang,
-                     rec.rating, rec.keywords, authors_text, ":".join(rec.genres)),
+                     rec.rating, rec.keywords, authors_text, ":".join(rec.genres), is_new),
                 ).lastrowid
                 book_authors.extend((bid, aid) for aid in a_ids)
                 book_genres.extend((bid, g) for g in rec.genres)
@@ -242,8 +268,11 @@ class Library:
             conn.execute(
                 "UPDATE series SET book_count = (SELECT count(*) FROM books b"
                 " WHERE b.series_id = series.id AND b.deleted = 0) WHERE collection_id = ?", (coll_id,))
-            conn.execute(
-                "UPDATE collections SET book_count = ? WHERE id = ?", (count, coll_id))
+            # Время появления новинок: прежнее, если добавились только старые непросмотренные.
+            fresh = new_count > len(old_new)
+            news_at = (time.time() if fresh else old_news_at) if new_count else None
+            conn.execute("UPDATE collections SET book_count = ?, news_at = ? WHERE id = ?",
+                         (count, news_at, coll_id))
             for folder, file, added_at in kept_favorites:
                 conn.execute(
                     "INSERT OR IGNORE INTO favorites SELECT id, ? FROM books"
@@ -341,9 +370,33 @@ class Library:
             "SELECT lang, count(*) AS count FROM books WHERE collection_id = ? AND deleted = 0"
             " GROUP BY lang ORDER BY count DESC", (coll_id,))
 
+    # --------------------------------------------------------------- новинки
+    def news(self, coll_id: int) -> dict:
+        """Сводка новинок коллекции: количество, когда появились, жанры."""
+        row = self.conn.execute(
+            "SELECT count(*) AS n FROM books WHERE collection_id = ? AND is_new = 1 AND deleted = 0",
+            (coll_id,)).fetchone()
+        coll = self.collection(coll_id) or {}
+        result = {"count": row["n"], "since": coll.get("news_at"), "genres": []}
+        if row["n"]:
+            rows = self.conn.execute(
+                "SELECT bg.code, count(*) AS n FROM book_genres bg JOIN books b ON b.id = bg.book_id"
+                " WHERE b.collection_id = ? AND b.is_new = 1 AND b.deleted = 0 GROUP BY bg.code"
+                " ORDER BY n DESC", (coll_id,)).fetchall()
+            result["genres"] = [{"code": r["code"], "name": genre_info(r["code"])[1], "count": r["n"]}
+                                for r in rows]
+        return result
+
+    def dismiss_news(self, coll_id: int) -> None:
+        """Закрыть раздел новинок: снять пометку со всех книг коллекции."""
+        with self._write_lock:
+            self.conn.execute("UPDATE books SET is_new = 0 WHERE collection_id = ? AND is_new = 1", (coll_id,))
+            self.conn.execute("UPDATE collections SET news_at = NULL WHERE id = ?", (coll_id,))
+            self.conn.commit()
+
     def books(self, coll_id: int, *, author: int | None = None, series: int | None = None,
               genre: str | None = None, query: str = "", title: str = "", author_name: str = "",
-              favorites: bool = False, lang: str = "", show_deleted: bool = False,
+              favorites: bool = False, new: bool = False, lang: str = "", show_deleted: bool = False,
               sort: str = "", limit: int = 500, offset: int = 0) -> dict:
         joins = ["LEFT JOIN series s ON s.id = b.series_id"]
         where = ["b.collection_id = ?"]
@@ -362,6 +415,10 @@ class Library:
             params.append(genre)
         if favorites:
             where.append("b.id IN (SELECT book_id FROM favorites)")
+        if new:
+            where.append("b.is_new = 1")
+            if not (author or series):
+                default_sort = "norm(b.authors_text), b.sort_key"
         if lang:
             where.append("b.lang = ?")
             params.append(lang)
@@ -431,6 +488,7 @@ def _decorate(item: dict) -> None:
     item["genre_list"] = [{"code": c, "name": genre_info(c)[1]} for c in codes]
     item["favorite"] = bool(item.get("favorite"))
     item["deleted"] = bool(item.get("deleted"))
+    item["is_new"] = bool(item.get("is_new"))
 
 
 def _like_escape(text: str) -> str:

@@ -28,10 +28,11 @@ class ImportState:
         self.count = 0
         self.message = ""
         self.error = ""
+        self.news = 0
 
     def snapshot(self) -> dict:
         with self.lock:
-            return {"running": self.running, "count": self.count,
+            return {"running": self.running, "count": self.count, "news": self.news,
                     "message": self.message, "error": self.error}
 
 
@@ -242,6 +243,11 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                 self._json({"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return None
+            if len(parts) == 3 and parts[0] == "collections" and parts[2] == "reimport" and method == "POST":
+                coll = lib.collection(int(parts[1]))
+                if not coll:
+                    return self._error(404, "Коллекция не найдена")
+                return self._start_import({"inpx": coll["inpx_path"], "lib_dir": coll["lib_dir"]})
             if len(parts) == 2 and parts[0] == "collections" and method == "DELETE":
                 lib.delete_collection(int(parts[1]))
                 return self._json({"ok": True})
@@ -259,6 +265,10 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                     return self._json(lib.series(coll, q.get("letter", ""), q.get("q", ""), limit, offset))
                 if what == "genres":
                     return self._json(lib.genres(coll))
+                if what == "news":
+                    if method == "DELETE":
+                        lib.dismiss_news(coll)
+                    return self._json(lib.news(coll))
                 if what == "languages":
                     return self._json(lib.languages(coll))
                 if what == "books":
@@ -271,6 +281,7 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
                         title=q.get("title", ""),
                         author_name=q.get("author_name", ""),
                         favorites=q.get("favorites") == "1",
+                        new=q.get("new") == "1",
                         lang=q.get("lang", ""),
                         show_deleted=q.get("deleted") == "1",
                         sort=q.get("sort", ""),
@@ -303,7 +314,7 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
             with state.lock:
                 if state.running:
                     return self._error(409, "Импорт уже выполняется")
-                state.running, state.count, state.error = True, 0, ""
+                state.running, state.count, state.error, state.news = True, 0, "", 0
                 state.message = f"Импорт {os.path.basename(inpx)}…"
 
             def progress(n):
@@ -312,9 +323,12 @@ def make_handler(lib: Library, state: ImportState, allow_remote_admin: bool,
 
             def worker():
                 try:
-                    lib.import_inpx(inpx, lib_dir, progress)
+                    coll_id = lib.import_inpx(inpx, lib_dir, progress)
+                    fresh = lib.news(coll_id)["count"]
                     with state.lock:
-                        state.message = f"Импорт завершён: {state.count} книг"
+                        state.message = f"Импорт завершён: {state.count} книг" + (
+                            f", новинок: {fresh} — смотрите раздел «Новинки»" if fresh else "")
+                        state.news = fresh
                 except Exception as exc:  # noqa: BLE001
                     traceback.print_exc()
                     with state.lock:

@@ -114,3 +114,23 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 dialog h2, dialog h3 { font-family: var(--serif); font-weight: 600; }
 .toast { background: #141413; color: #faf9f5; }
 
+/* Новинки */
+.tabs button.tab-news { display: inline-flex; align-items: center; gap: 6px; }
+.tabs button.tab-news[hidden] { display: none; }
+.tab-news .news-count { background: var(--accent); color: #fff; font-size: 11px; font-weight: 700;
+                        border-radius: 999px; padding: 1px 7px; }
+.tab-news .tab-close { color: var(--muted); font-size: 11px; width: 18px; height: 18px; display: inline-grid;
+                       place-items: center; border-radius: 50%; margin-right: -4px; }
+.tab-news .tab-close:hover { background: var(--border); color: var(--text); }
+.tab-news.pulse { animation: pulse 1.2s ease-in-out 3; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 4px var(--accent-weak); } }
+@media (prefers-reduced-motion: reduce) { .tab-news.pulse { animation: none; } }
+.badge-new { font: 600 10px/1 system-ui, sans-serif; color: var(--accent-hover); background: var(--accent-weak);
+             border-radius: 999px; padding: 2px 6px; vertical-align: 1px; white-space: nowrap; }
+.news-head { padding: 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; }
+.news-title { font-family: var(--serif); font-weight: 600; font-size: 17px; }
+.news-when { color: var(--muted); font-size: 12px; }
+.news-dismiss { margin-top: 8px; align-self: flex-start; }
+.coll-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.coll .coll-actions button[data-reimport] { color: var(--text); }
+

@@ -64,7 +64,8 @@ function renderCollectionList(list) {
         ${c.lib_dir.startsWith("torrent:")
           ? `<small class="warn">Добавлена из торрента — этот режим удалён. Удалите коллекцию и импортируйте INPX из папки.</small>`
           : `<small>INPX: ${esc(c.inpx_path)}</small><small>Книги: ${esc(c.lib_dir)}</small>`}</div>
-        <button data-del="${c.id}">Удалить</button></div>`).join("")
+        <span class="coll-actions">${c.lib_dir.startsWith("torrent:") ? "" : `<button data-reimport="${c.id}" title="Перечитать INPX: новые архивы попадут в раздел «Новинки»">↻ Обновить</button>`}
+        <button data-del="${c.id}">Удалить</button></span></div>`).join("")
     : `<p class="hint">Нет импортированных коллекций.</p>`;
 }
 
@@ -72,7 +73,8 @@ async function onCollectionChanged() {
   store("coll", state.coll);
   state.sideItem = null;
   await loadLanguages();
-  await showTab(state.tab);
+  const news = await refreshNews();
+  await showTab(state.tab === "news" && !news.count ? "authors" : state.tab);
 }
 
 async function loadLanguages() {
@@ -105,6 +107,9 @@ async function showTab(tab) {
   } else if (tab === "search") {
     await fillGenreSelect();
     setBooksPlaceholder("Задайте условия поиска");
+  } else if (tab === "news") {
+    await loadNewsSide();
+    loadBooks({ new: "1" }, "Новинки");
   } else if (tab === "favorites") {
     $("#side-list").innerHTML = `<div class="hint">Отмечайте книги звёздочкой ☆, чтобы они появились здесь.</div>`;
     loadBooks({ favorites: "1" }, "Избранное");
@@ -182,7 +187,7 @@ async function loadBooks(params, title, append = false) {
     }
     html += `<tr data-id="${b.id}" class="${b.deleted ? "deleted" : ""} ${b.id === state.selectedBook ? "selected" : ""}">
       <td class="c-fav"><span class="star" data-fav="${b.id}">${b.favorite ? "★" : "☆"}</span></td>
-      <td>${esc(b.title)}</td><td>${esc(b.authors)}</td><td>${esc(b.series || "")}</td>
+      <td>${esc(b.title)}${b.is_new && state.tab !== "news" ? ` <span class="badge-new">новинка</span>` : ""}</td><td>${esc(b.authors)}</td><td>${esc(b.series || "")}</td>
       <td class="c-num">${b.serno || ""}</td>
       <td class="genre">${esc(b.genre_list.map((g) => g.name).join(", "))}</td>
       <td class="c-num">${fmtSize(b.size)}</td><td>${esc(b.lang || "")}</td><td>${esc(b.date || "")}</td></tr>`;
@@ -257,7 +262,10 @@ async function openGenre(code, name) {
 // ----------------------------------------------------------------------- события
 function bind() {
   $("#collection").addEventListener("change", (e) => { state.coll = Number(e.target.value); onCollectionChanged(); });
-  $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showTab(b.dataset.tab); });
+  $("#tabs").addEventListener("click", (e) => {
+    if (e.target.closest(".tab-close")) { e.stopPropagation(); dismissNews(); return; }
+    const b = e.target.closest("button"); if (b) showTab(b.dataset.tab);
+  });
   $("#letters").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-letter]"); if (!b) return;
     state.letter[state.tab] = b.dataset.letter;
@@ -270,7 +278,14 @@ function bind() {
   $("#side-list").addEventListener("click", (e) => {
     const group = e.target.closest(".group");
     if (group) { group.classList.toggle("open"); return; }
+    if (e.target.closest("[data-dismiss-news]")) { dismissNews(); return; }
     const item = e.target.closest(".item"); if (!item) return;
+    if (state.tab === "news") {
+      $$("#side-list .item").forEach((x) => x.classList.toggle("active", x === item));
+      if (item.dataset.newsGenre) loadBooks({ new: "1", genre: item.dataset.newsGenre }, "Новинки: " + item.dataset.name);
+      else loadBooks({ new: "1" }, "Новинки");
+      return;
+    }
     $$("#side-list .item").forEach((x) => x.classList.toggle("active", x === item));
     if (state.tab === "authors") loadBooks({ author: item.dataset.id }, item.dataset.name);
     else if (state.tab === "series") loadBooks({ series: item.dataset.id }, "Серия: " + item.dataset.name);
@@ -327,6 +342,13 @@ function bind() {
   // диалог коллекций
   $("#btn-collections").addEventListener("click", () => $("#dlg-collections").showModal());
   $("#coll-list").addEventListener("click", async (e) => {
+    const r = e.target.closest("[data-reimport]"); if (!r) return;
+    try {
+      await api(`/api/collections/${r.dataset.reimport}/reimport`, { method: "POST" });
+      pollImport();
+    } catch (err) { toast(err.message); }
+  });
+  $("#coll-list").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-del]"); if (!b) return;
     if (!confirm("Удалить коллекцию из базы? Файлы книг не будут затронуты.")) return;
     await api(`/api/collections/${b.dataset.del}`, { method: "DELETE" });
@@ -351,7 +373,47 @@ async function pollImport() {
   status.classList.toggle("error", !!s.error);
   status.textContent = s.error || (s.running ? `${s.message} обработано книг: ${s.count}` : s.message);
   if (s.running) setTimeout(pollImport, 700);
-  else if (!s.error) { toast(s.message); $("#import-form").reset(); loadCollections(); }
+  else if (!s.error) {
+    toast(s.message);
+    $("#import-form").reset();
+    await loadCollections(state.coll);
+    if (s.news) $("#tab-news").classList.add("pulse");
+  }
+}
+
+// ---------------------------------------------------------------- новинки
+async function refreshNews() {
+  let news = { count: 0 };
+  if (state.coll) news = await api(`/api/c/${state.coll}/news`).catch(() => ({ count: 0 }));
+  state.news = news;
+  const tab = $("#tab-news");
+  tab.hidden = !news.count;
+  $(".news-count", tab).textContent = news.count ? news.count.toLocaleString("ru-RU") : "";
+  if (!news.count) tab.classList.remove("pulse");
+  return news;
+}
+
+async function loadNewsSide() {
+  const n = await refreshNews();
+  $("#tab-news").classList.remove("pulse");
+  const when = n.since ? new Date(n.since * 1000).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }) : "";
+  $("#side-list").innerHTML = `
+    <div class="news-head">
+      <div class="news-title">✨ ${n.count.toLocaleString("ru-RU")} новых книг</div>
+      ${when ? `<div class="news-when">добавлены ${esc(when)}</div>` : ""}
+      <button class="news-dismiss" data-dismiss-news>✓ Просмотрено — закрыть раздел</button>
+    </div>
+    <div class="item active" data-news-all><span>Все новинки</span><span class="count">${n.count}</span></div>
+    ${n.genres.map((g) => `<div class="item" data-news-genre="${esc(g.code)}" data-name="${esc(g.name)}"><span>${esc(g.name)}</span><span class="count">${g.count}</span></div>`).join("")}`;
+}
+
+async function dismissNews() {
+  if (!state.coll) return;
+  await api(`/api/c/${state.coll}/news`, { method: "DELETE" });
+  await refreshNews();
+  toast("Раздел новинок закрыт");
+  if (state.tab === "news") showTab("authors");
+  else if (state.bookParams) loadBooks(state.bookParams, $("#list-title").textContent.replace(/ — \d+$/, ""));
 }
 
 // Режим окна приложения (pywebview): чтение в отдельном окне, системные диалоги.
