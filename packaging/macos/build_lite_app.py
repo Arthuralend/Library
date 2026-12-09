@@ -19,7 +19,6 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 
-from make_icon import main as make_icon  # noqa: E402
 from homelib import __version__  # noqa: E402
 
 LAUNCHER = r"""#!/bin/bash
@@ -85,8 +84,7 @@ def build(out_dir: str) -> str:
         res = os.path.join(app, "Resources")
         shutil.copytree(os.path.join(ROOT, "homelib"), os.path.join(res, "homelib"),
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        make_icon(res)
-        os.remove(os.path.join(res, "HomeLib.png"))
+        shutil.copy(os.path.join(HERE, "HomeLib.icns"), os.path.join(res, "HomeLib.icns"))
         with open(os.path.join(app, "MacOS", "HomeLib"), "w", newline="\n") as fh:
             fh.write(LAUNCHER)
         with open(os.path.join(app, "Info.plist"), "w") as fh:

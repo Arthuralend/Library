@@ -193,6 +193,8 @@ class LibraryTest(unittest.TestCase):
             self.assertIn("Война и мир", z.read("OEBPS/content.opf").decode())
         status, _, page = self.get(f"/api/books/{bid}/read")
         self.assertIn("Глава 1".encode(), page)
+        self.assertIn(b'id="jumpbar"', page)          # панель «Назад / Закрыть» для сносок
+        self.assertIn('href="#n1"'.encode(), page)
         # книга в cp1251
         bid2 = self.get_json(f"/api/c/{cid}/books?q=" + urllib.request.quote("каренина"))["items"][0]["id"]
         self.assertIn("Роман", self.get_json(f"/api/books/{bid2}")["annotation"])

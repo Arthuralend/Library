@@ -20,7 +20,8 @@ input, select { background: var(--surface); border: 1px solid var(--border); bor
 input:focus, select:focus { outline: 2px solid var(--accent-weak); border-color: var(--accent); }
 
 .topbar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.brand { font-family: var(--serif); font-weight: 600; font-size: 19px; letter-spacing: -.01em; }
+.brand { font-family: var(--serif); font-weight: 600; font-size: 19px; letter-spacing: -.01em; display: flex; align-items: center; gap: 7px; }
+.brand img { display: block; border-radius: 6px; }
 #collection { max-width: 260px; }
 .tabs { display: flex; gap: 2px; background: var(--row-hover); padding: 3px; border-radius: 10px; }
 .tabs button { border: 0; background: transparent; padding: 5px 12px; }

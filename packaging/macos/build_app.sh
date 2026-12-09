@@ -20,7 +20,7 @@ mkdir -p "$BUILD" "$DIST"
 "$PY" -m venv "$BUILD/venv"
 "$BUILD/venv/bin/pip" install --quiet --upgrade pip pyinstaller "pywebview==6.2.1"
 
-"$PY" "$HERE/make_icon.py" "$BUILD"
+cp "$HERE/HomeLib.icns" "$BUILD/HomeLib.icns"   # иконка: packaging/macos/icon_from_image.py
 
 cd "$ROOT"
 "$BUILD/venv/bin/pyinstaller" --noconfirm --clean --windowed \
